@@ -56,9 +56,10 @@ pub trait AffinePoint<const N: usize>: Clone + Sized {
     /// Adds the given [`AffinePoint`] to `self`.
     fn add_assign(&mut self, other: &Self);
 
-    /// Adds the given [`AffinePoint`] to `self`. Can be optionally overridden to use a different
-    /// implementation of addition in multi-scalar multiplication, which is used in secp256k1
-    /// recovery.
+    /// Adds the given [`AffinePoint`] to `self`, whatever the two points are. A type whose
+    /// [`Self::add_assign`] does not take every pair, as on a Weierstrass curve, where equal
+    /// points, opposite points and the point at infinity are cases apart, has to override this:
+    /// [`Self::multi_scalar_multiplication`] adds a point to itself for every table it builds.
     fn complete_add_assign(&mut self, other: &Self) {
         self.add_assign(other);
     }
@@ -85,29 +86,61 @@ pub trait AffinePoint<const N: usize>: Clone + Sized {
         *self = res;
     }
 
-    /// Performs multi-scalar multiplication (MSM) on slices of bit vectors and points. Note:
-    /// a_bits_le and b_bits_le should be in little endian order.
+    /// Computes `k * a + l * b`, where `a_bits_le` and `b_bits_le` are the bits of the scalars
+    /// `k` and `l`, least significant first.
+    ///
+    /// Both products go into one accumulator, so a doubling serves both scalars, and the bits are
+    /// taken four at a time, each window adding one of the first fifteen multiples of its point.
+    /// For 256-bit scalars that is at most 408 curve operations.
     fn multi_scalar_multiplication(
         a_bits_le: &[bool],
         a: Self,
         b_bits_le: &[bool],
         b: Self,
     ) -> Self {
+        const WINDOW: usize = 4;
+
         // The length of the bit vectors must be the same.
-        debug_assert!(a_bits_le.len() == b_bits_le.len());
+        assert_eq!(a_bits_le.len(), b_bits_le.len());
+
+        // `table[i]` is `i * point`.
+        let multiples = |point: &Self| {
+            let mut table: [Self; 1 << WINDOW] = core::array::from_fn(|_| Self::identity());
+            table[1] = point.clone();
+            for i in 2..table.len() {
+                let mut multiple = table[i - 1].clone();
+                multiple.complete_add_assign(point);
+                table[i] = multiple;
+            }
+            table
+        };
+        let digit = |window_le: &[bool]| {
+            window_le
+                .iter()
+                .rev()
+                .fold(0, |value, bit| (value << 1) | usize::from(*bit))
+        };
+
+        let a_multiples = multiples(&a);
+        let b_multiples = multiples(&b);
 
         let mut res: Self = Self::identity();
-        let mut temp_a = a.clone();
-        let mut temp_b = b.clone();
-        for (a_bit, b_bit) in a_bits_le.iter().zip(b_bits_le.iter()) {
-            if *a_bit {
-                res.complete_add_assign(&temp_a);
+        let windows = a_bits_le.chunks(WINDOW).zip(b_bits_le.chunks(WINDOW));
+        for (a_window, b_window) in windows.rev() {
+            // A point's `double` need not accept the identity, whose double is itself. Only the
+            // top window can be narrower than the others, and no doubling comes before it.
+            if !res.is_identity() {
+                for _ in 0..WINDOW {
+                    res.double();
+                }
             }
-            if *b_bit {
-                res.complete_add_assign(&temp_b);
+            let (a_digit, b_digit) = (digit(a_window), digit(b_window));
+            if a_digit != 0 {
+                res.complete_add_assign(&a_multiples[a_digit]);
             }
-            temp_a.double();
-            temp_b.double();
+            if b_digit != 0 {
+                res.complete_add_assign(&b_multiples[b_digit]);
+            }
         }
         res
     }
@@ -196,5 +229,234 @@ pub trait WeierstrassAffinePoint<const N: usize>: AffinePoint<N> {
 
         // Case 5: Default addition.
         self.add_assign(other);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The calls to `add_assign` and `double` that reached the group operation.
+        static CURVE_OPERATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count_operation() {
+        CURVE_OPERATIONS.set(CURVE_OPERATIONS.get() + 1);
+    }
+
+    fn eq<const N: usize>(a: &WeierstrassPoint<N>, b: &WeierstrassPoint<N>) -> bool {
+        match (a, b) {
+            (WeierstrassPoint::Infinity, WeierstrassPoint::Infinity) => true,
+            (WeierstrassPoint::Affine(a), WeierstrassPoint::Affine(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The traits of a test point: a wrapper of [`WeierstrassPoint`] whose `add_assign` and
+    /// `double` refuse what the curve precompiles cannot prove, the identity as an operand and
+    /// an addition of points with the same `x`.
+    macro_rules! test_point {
+        ($point:ident, $generator:expr, $add:expr, $double:expr) => {
+            #[derive(Copy, Clone, Debug)]
+            struct $point(WeierstrassPoint<2>);
+
+            impl PartialEq for $point {
+                fn eq(&self, other: &Self) -> bool {
+                    eq(&self.0, &other.0)
+                }
+            }
+
+            impl WeierstrassAffinePoint<2> for $point {
+                fn infinity() -> Self {
+                    Self(WeierstrassPoint::Infinity)
+                }
+
+                fn is_infinity(&self) -> bool {
+                    matches!(self.0, WeierstrassPoint::Infinity)
+                }
+            }
+
+            impl AffinePoint<2> for $point {
+                const GENERATOR: [u64; 2] = $generator;
+
+                #[allow(deprecated)]
+                const GENERATOR_T: Self = Self(WeierstrassPoint::Affine(Self::GENERATOR));
+
+                fn new(limbs: [u64; 2]) -> Self {
+                    Self(WeierstrassPoint::Affine(limbs))
+                }
+
+                fn identity() -> Self {
+                    Self::infinity()
+                }
+
+                fn is_identity(&self) -> bool {
+                    self.is_infinity()
+                }
+
+                fn limbs_ref(&self) -> &[u64; 2] {
+                    match &self.0 {
+                        WeierstrassPoint::Infinity => panic!("Infinity point has no limbs"),
+                        WeierstrassPoint::Affine(limbs) => limbs,
+                    }
+                }
+
+                fn limbs_mut(&mut self) -> &mut [u64; 2] {
+                    match &mut self.0 {
+                        WeierstrassPoint::Infinity => panic!("Infinity point has no limbs"),
+                        WeierstrassPoint::Affine(limbs) => limbs,
+                    }
+                }
+
+                fn add_assign(&mut self, other: &Self) {
+                    count_operation();
+                    let other = *other.limbs_ref();
+                    let limbs = self.limbs_mut();
+                    assert_ne!(
+                        limbs[0], other[0],
+                        "the add precompile cannot prove equal x coordinates"
+                    );
+                    *limbs = $add(*limbs, other);
+                }
+
+                fn complete_add_assign(&mut self, other: &Self) {
+                    self.weierstrass_add_assign(other);
+                }
+
+                fn double(&mut self) {
+                    count_operation();
+                    let limbs = self.limbs_mut();
+                    *limbs = $double(*limbs);
+                }
+            }
+        };
+    }
+
+    /// The field of the small curve.
+    const P: u64 = 43;
+    /// The number of points on the small curve.
+    const ORDER: usize = 31;
+
+    fn inverse(x: u64) -> u64 {
+        (0..P - 2).fold(1, |inverse, _| inverse * x % P)
+    }
+
+    fn chord([x1, y1]: [u64; 2], [x2, y2]: [u64; 2]) -> [u64; 2] {
+        let slope = (y2 + P - y1) * inverse(x2 + P - x1) % P;
+        let x3 = (slope * slope + 2 * P - x1 - x2) % P;
+        [x3, (slope * (x1 + P - x3) + P - y1) % P]
+    }
+
+    fn tangent([x, y]: [u64; 2]) -> [u64; 2] {
+        let slope = 3 * x * x % P * inverse(2 * y) % P;
+        let x3 = (slope * slope + 2 * P - 2 * x) % P;
+        [x3, (slope * (x + P - x3) + P - y) % P]
+    }
+
+    // A point of `y^2 = x^3 + 7` over the field of 43 elements. The curve has 31 points, a prime,
+    // so every point but the identity generates the group and none has `y = 0`. A group this
+    // small makes the accumulator meet the identity, a table entry and its opposite all the time.
+    test_point!(SmallCurvePoint, [7, 7], chord, tangent);
+
+    /// The order of the large group, a prime.
+    const N: u64 = (1 << 62) - 57;
+
+    // The integer `k` modulo `N` as the "point" `(min(k, N - k), k)`, so that, as on a curve,
+    // two points have the same `x` exactly when they are equal or opposite. In a group this
+    // large the accumulator meets no special case by accident, and the operations can be counted.
+    test_point!(
+        LargeGroupPoint,
+        [1, 1],
+        |[_, k1]: [u64; 2], [_, k2]: [u64; 2]| large_group_point((k1 + k2) % N),
+        |[_, k]: [u64; 2]| large_group_point(2 * k % N)
+    );
+
+    fn large_group_point(k: u64) -> [u64; 2] {
+        assert_ne!(k, 0, "the identity has no coordinates");
+        [k.min(N - k), k]
+    }
+
+    /// `points[k]` is `k` times the generator, for every element of the small curve's group.
+    fn small_curve() -> Vec<SmallCurvePoint> {
+        #[allow(deprecated)]
+        let [x, y] = SmallCurvePoint::GENERATOR;
+        assert_eq!(y * y % P, (x * x * x + 7) % P);
+
+        let mut points = vec![SmallCurvePoint::identity()];
+        for _ in 1..ORDER {
+            let mut next = *points.last().unwrap();
+            next.complete_add_assign(&SmallCurvePoint::GENERATOR_T);
+            points.push(next);
+        }
+        let mut wrapped = *points.last().unwrap();
+        wrapped.complete_add_assign(&SmallCurvePoint::GENERATOR_T);
+        assert!(wrapped.is_identity());
+        points
+    }
+
+    fn bits_le(scalar: u128, len: usize) -> Vec<bool> {
+        (0..len).map(|i| (scalar >> i) & 1 == 1).collect()
+    }
+
+    /// Against the group's own arithmetic: `k * (i * G) + l * (j * G) = (k * i + l * j) * G`.
+    #[test]
+    fn the_double_scalar_multiplication_agrees_with_the_group() {
+        let points = small_curve();
+        // Between them these have every digit from 0 to 15, and bits in every position up to
+        // the fifteenth, so that a top window of one, two or three bits is not always zero.
+        let scalars = [
+            0, 1, 2, 15, 16, 31, 33, 0xff, 0x1ff, 0x5a5, 0xfff, 0x1234, 0x3789, 0x5bcd, 0x7e6f,
+        ];
+        // No bits at all, less than a window, whole windows, and a narrower window at the top.
+        for len in [0, 1, 3, 4, 5, 12, 13, 14, 15] {
+            for (i, a) in points.iter().enumerate() {
+                for (j, b) in points.iter().enumerate() {
+                    for k in scalars {
+                        for l in scalars {
+                            let (k, l) = (k % (1 << len), l % (1 << len));
+                            let product = SmallCurvePoint::multi_scalar_multiplication(
+                                &bits_le(k, len),
+                                *a,
+                                &bits_le(l, len),
+                                *b,
+                            );
+                            let expected = (k as usize * i + l as usize * j) % ORDER;
+                            assert_eq!(product, points[expected], "{k} * {i}G + {l} * {j}G");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_256_bit_scalars_take_407_curve_operations() {
+        let ones = vec![true; 256];
+        // 2^256 - 1 modulo the group order.
+        let all_ones = (0..256).fold(0, |k, _| (2 * k + 1) % u128::from(N));
+        let (i, j) = (0x1234_5678_9abc_def1, 0x0fed_cba9_8765_4321);
+        let a = LargeGroupPoint::new(large_group_point(i));
+        let b = LargeGroupPoint::new(large_group_point(j));
+        let multiple =
+            |k: u128| WeierstrassPoint::Affine(large_group_point((k % u128::from(N)) as u64));
+
+        CURVE_OPERATIONS.set(0);
+        let product = LargeGroupPoint::multi_scalar_multiplication(&ones, a, &ones, b);
+
+        assert!(eq(&product.0, &multiple(all_ones * u128::from(i + j))));
+        // Two tables of a doubling and thirteen additions each; four doublings before each of
+        // the 63 windows after the first; and two additions for each of the 64 windows, less the
+        // first, which only copies its point into the empty accumulator. A point type whose
+        // identity is an ordinary point, as on an Edwards curve, pays for that one too.
+        assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 * 2 - 1);
+
+        // With one scalar zero, only the other's windows add.
+        CURVE_OPERATIONS.set(0);
+        let product = LargeGroupPoint::multi_scalar_multiplication(&ones, a, &[false; 256], b);
+
+        assert!(eq(&product.0, &multiple(all_ones * u128::from(i))));
+        assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 - 1);
     }
 }
