@@ -6,8 +6,8 @@
 //! `chips::precompiles::edwards::tests`; it appears here for the requests those tests leave out.
 
 use super::{
-    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_EDDECOMPRESS, FD_FP_INV,
-    FD_FP_SQRT, SECP256K1_ECRECOVER,
+    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_EDDECOMPRESS, FD_FP2_INV,
+    FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -17,6 +17,7 @@ use crate::chips::gadgets::{
         },
         weierstrass::{
             bls381::Bls381BaseField,
+            bn254::Bn254BaseField,
             secp256k1::{Secp256k1BaseField, Secp256k1Parameters},
             WeierstrassParameters,
         },
@@ -36,7 +37,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15]);
 }
 
 #[test]
@@ -49,6 +50,8 @@ fn every_hook_gives_its_known_answers() {
         (FD_FP_INV, fp_inverse_cases()),
         (FD_BLS12_381_SQRT, bls12_381_sqrt_cases()),
         (FD_BLS12_381_INVERSE, bls12_381_inverse_cases()),
+        (FD_FP2_INV, fp2_inverse_cases()),
+        (FD_FP2_SQRT, fp2_sqrt_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -188,6 +191,17 @@ fn fp_sqrt_cases() -> Vec<Case> {
             fp_request(32, &[&n(2), &ed25519, &n(2)]),
             answer(0, &(&ed25519 - 2u32), 32),
         ),
+        // The BN254 base field, with the bn fork's non-residue.
+        (
+            fp_request(32, &[&BigUint::from(348579348568u64), &Bn254BaseField::modulus(), &n(3)]),
+            Some(vec![
+                vec![1],
+                be(
+                    &dec("5204065062716160319596273903996315000119019512886596366359652578430118331601"),
+                    32,
+                ),
+            ]),
+        ),
         // The element, then the non-residue, not canonical; then truncated.
         (fp_request(1, &[&n(23), &n(23), &n(5)]), None),
         (fp_request(1, &[&n(5), &n(23), &n(23 + 5)]), None),
@@ -257,6 +271,181 @@ fn bls12_381_inverse_cases() -> Vec<Case> {
     ]
 }
 
+/// `len || c0 || c1 || modulus`, each big-endian in `len` bytes, for `c0 + c1 * u` with
+/// `u^2 = -1`. 7, 23 and the BN254 and BLS12-381 primes are 3 mod 4.
+fn fp2_inverse_cases() -> Vec<Case> {
+    let n = |x: u32| BigUint::from(x);
+    let bn254 = Bn254BaseField::modulus();
+    let bls12_381 = Bls381BaseField::modulus();
+    let answer = |c0: &[u8], c1: &[u8]| Some(vec![[c0, c1].concat()]);
+    vec![
+        // (1 + u)(4 + 3u) = 1 + 7u.
+        (fp_request(1, &[&n(1), &n(1), &n(7)]), answer(&[4], &[3])),
+        // 5u * 9u = -45.
+        (fp_request(1, &[&n(0), &n(5), &n(23)]), answer(&[0], &[9])),
+        (
+            fp_request(32, &[&n(3), &n(5), &bn254]),
+            answer(
+                &be_hex(
+                    "29467f25c013bd50c2db0e48d7df43d75b9408129cd9871e1cb2595ec7b5e717",
+                    32,
+                ),
+                &be_hex(
+                    "2c1f3877cd52e4dabea38adb1bb9b273738c95deee49a2175c780742019f232a",
+                    32,
+                ),
+            ),
+        ),
+        (
+            fp_request(48, &[&n(3), &n(5), &bls12_381]),
+            answer(
+                &be_hex(
+                    "14a67f2af16d19020e77d801ade9457dded734711bbc7fd43b5b7a16698c873acd101e1d14594b4b13b3e969696925a6",
+                    48,
+                ),
+                &be_hex(
+                    "11974fe235f4a3867e1a3cbf0f67e5dd003294f80e2550726b73d9c73d77b590e792787796132d2cfdd225a5a5a56bec",
+                    48,
+                ),
+            ),
+        ),
+        // Zero; a coefficient that is not canonical; a prime that is 1 mod 4; truncated; a length
+        // of zero.
+        (fp_request(1, &[&n(0), &n(0), &n(23)]), None),
+        (fp_request(1, &[&n(23), &n(1), &n(23)]), None),
+        (fp_request(1, &[&n(1), &n(1), &n(13)]), None),
+        (vec![0, 0, 0, 1, 1, 1], None),
+        (vec![0, 0, 0, 0], None),
+    ]
+}
+
+/// `len || c0 || c1 || modulus || nqr`, each coefficient big-endian in `len` bytes. `1 + 2u` is
+/// not a square mod 23, `2 + u` is the bn fork's non-square and `1 + u` the bls12_381 fork's.
+fn fp2_sqrt_cases() -> Vec<Case> {
+    let n = |x: u32| BigUint::from(x);
+    let bn254 = Bn254BaseField::modulus();
+    let bls12_381 = Bls381BaseField::modulus();
+    let request = |c0: &BigUint, c1: &BigUint| fp_request(1, &[c0, c1, &n(23), &n(1), &n(2)]);
+    let answer = |is_square: u8, c0: &BigUint, c1: &BigUint, len: usize| {
+        Some(vec![vec![is_square], [be(c0, len), be(c1, len)].concat()])
+    };
+    // (3 + 5u)^2 = -16 + 30u in any of these fields.
+    let square = |p: &BigUint| (p - 16u32, n(30));
+    let (bn254_square, bls12_381_square) = (square(&bn254), square(&bls12_381));
+    vec![
+        (request(&n(4), &n(0)), answer(1, &n(2), &n(0), 1)),
+        // -4 has the root 2u: the element is in the base field and its root is not.
+        (request(&n(19), &n(0)), answer(1, &n(0), &n(2), 1)),
+        // (2 + u)^2 = 3 + 4u.
+        (request(&n(3), &n(4)), answer(1, &n(2), &n(1), 1)),
+        // 1 + 2u is not a square; the answer is a root of (1 + 2u)^2.
+        (request(&n(1), &n(2)), answer(0, &n(1), &n(2), 1)),
+        (request(&n(0), &n(0)), answer(1, &n(0), &n(0), 1)),
+        // Of the two roots of (3 + 5u)^2 the algorithm gives -(3 + 5u) over BN254 and 3 + 5u
+        // over BLS12-381.
+        (
+            fp_request(
+                32,
+                &[&bn254_square.0, &bn254_square.1, &bn254, &n(2), &n(1)],
+            ),
+            answer(1, &(&bn254 - 3u32), &(&bn254 - 5u32), 32),
+        ),
+        (
+            fp_request(
+                48,
+                &[
+                    &bls12_381_square.0,
+                    &bls12_381_square.1,
+                    &bls12_381,
+                    &n(1),
+                    &n(1),
+                ],
+            ),
+            answer(1, &n(3), &n(5), 48),
+        ),
+        // The roots of 1 and of -1 over BLS12-381: -1 and -u.
+        (
+            fp_request(48, &[&n(1), &n(0), &bls12_381, &n(1), &n(1)]),
+            answer(1, &(&bls12_381 - 1u32), &n(0), 48),
+        ),
+        (
+            fp_request(
+                48,
+                &[&(&bls12_381 - 1u32), &n(0), &bls12_381, &n(1), &n(1)],
+            ),
+            answer(1, &n(0), &(&bls12_381 - 1u32), 48),
+        ),
+        // The root of -1 over BN254: u.
+        (
+            fp_request(32, &[&(&bn254 - 1u32), &n(0), &bn254, &n(2), &n(1)]),
+            answer(1, &n(0), &n(1), 32),
+        ),
+        // A square over BN254 and its root, as the bn fork's tests have them.
+        (
+            fp_request(
+                32,
+                &[
+                    &dec("3345897230485723946872934576923485762803457692345760237495682347502347589474"),
+                    &dec("1234912378405347958234756902345768290345762348957605678245967234857634857676"),
+                    &bn254,
+                    &n(2),
+                    &n(1),
+                ],
+            ),
+            answer(
+                1,
+                &dec("12844195307879678418043983815760255909500142247603239203345049921980497041944"),
+                &dec("7476417578426924565731404322659619974551724117137577781074613937423560117731"),
+                32,
+            ),
+        ),
+        // 1 + 2u is not a square over BN254; the answer is a root of (2 + u)(1 + 2u) = 5u.
+        (
+            fp_request(32, &[&n(1), &n(2), &bn254, &n(2), &n(1)]),
+            Some(vec![
+                vec![0],
+                [
+                    be_hex(
+                        "1294c2264e31acab0025d829e5118d418d75468a25f46d4fbc4b55ea7a01b93f",
+                        32,
+                    ),
+                    be_hex(
+                        "1dcf8c4c92fff37eb82a6d8c9c6fcb1c0a0c2407427d5d3d7fd5362c5e7b4408",
+                        32,
+                    ),
+                ]
+                .concat(),
+            ]),
+        ),
+        // 3 + 5u is not a square over BLS12-381; the answer is a root of (1 + u)(3 + 5u).
+        (
+            fp_request(48, &[&n(3), &n(5), &bls12_381, &n(1), &n(1)]),
+            Some(vec![
+                vec![0],
+                [
+                    be_hex(
+                        "12a59ab0568c8605b0ded664bcb6b23fb754a2fa726f77786560404c550c48545e7a0bd0165eb006ef3daa0485e68f9c",
+                        48,
+                    ),
+                    be_hex(
+                        "0b13ed476d828cd5f8e05ed0a57068bea6a467148d35537d5055129a23ac49007baca59cc08c154ba2f466fbf069bacd",
+                        48,
+                    ),
+                ]
+                .concat(),
+            ]),
+        ),
+        // The element not canonical; a "non-square" that is a square, beside an element with
+        // no root; a prime that is 1 mod 4, where the algorithm would answer 12 for the root of
+        // 1; truncated; too short for the length.
+        (request(&n(23), &n(0)), None),
+        (fp_request(1, &[&n(1), &n(2), &n(23), &n(4), &n(0)]), None),
+        (fp_request(1, &[&n(1), &n(0), &n(13), &n(1), &n(2)]), None),
+        (vec![0, 0, 0, 1, 4, 0, 23], None),
+        (vec![0, 0, 1], None),
+    ]
+}
+
 fn fp_request(len: usize, values: &[&BigUint]) -> Vec<u8> {
     let mut buf = (len as u32).to_be_bytes().to_vec();
     for value in values {
@@ -281,6 +470,10 @@ fn be(x: &BigUint, len: usize) -> Vec<u8> {
     let mut bytes = le(x, len);
     bytes.reverse();
     bytes
+}
+
+fn dec(decimal: &str) -> BigUint {
+    BigUint::parse_bytes(decimal.as_bytes(), 10).unwrap()
 }
 
 fn be_hex(hex: &str, len: usize) -> Vec<u8> {
