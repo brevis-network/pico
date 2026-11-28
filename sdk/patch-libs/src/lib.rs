@@ -1,4 +1,33 @@
 //! Wrapper syscall API for the Pico patches.
+//!
+//! # How a change here reaches a guest
+//!
+//! A patched crypto crate depends on this crate at a commit of this repository's dev branch,
+//! pinned by `rev` in its `Cargo.toml`, and `pico-sdk` pins that crate by `rev` in turn. So a
+//! change here takes three steps to reach a guest, in this order:
+//!
+//! 1. Land the change on dev.
+//! 2. In each patched crate that uses it, move the `pico-patch-libs` rev to that commit, and the
+//!    crate's `Cargo.lock` where it commits one.
+//! 3. Here, move the crate's rev wherever it is pinned (`sdk/sdk/Cargo.toml`,
+//!    `perf/bench_apps/Cargo.toml`, the patch-testing guests) and the lockfiles that follow. A
+//!    guest outside this repository that names the patched crates itself, in a `[patch]` table as
+//!    `perf/bench_apps` does, moves them the same way.
+//!
+//! Until step 2 a patched crate keeps building against the commit it pinned. A change that only
+//! lands here does not reach the code those crates run, the ECDSA arithmetic in [`utils`] and
+//! [`ecdsa`] included. The guests under `vm/examples/patch-testing` and `perf/bench_apps` do not
+//! show that: those two workspaces patch the dependency to this copy, so their guests always run
+//! the code here.
+//!
+//! A guest outside those workspaces therefore links at least two copies of this crate: this one,
+//! through `pico-sdk`, and one for each commit the patched crates pinned. What the copies share
+//! with the host must not differ between them: the syscalls and their layouts, and the hook file
+//! descriptors in [`io`].
+//!
+//! A patched crate that has not been moved to a pinned commit of dev still takes this crate from
+//! the `rv64` branch, which no longer follows dev. A change it needs goes there as well, until it
+//! pins dev too.
 pub mod bls12381;
 pub mod bn254;
 pub mod ecdsa;
