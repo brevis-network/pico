@@ -17,7 +17,8 @@
 //! 2 `memset`, 3 `memmove`, 4 `memcmp` or `bcmp`), after printing the failing case to stderr.
 //! `sdk/prover/src/tests/memory_functions.rs` runs it; the built ELF ships as
 //! `perf/bench_data/rv64/memory-functions-elf`, built with
-//! `cargo pico build --rustflags="-C target-feature=-unaligned-scalar-mem"`: with the default
+//! `cargo pico build --rustflags="-C target-feature=-unaligned-scalar-mem"` (which builds `std`
+//! from source from toolchain `pico-4e34c34` on): with the default
 //! misaligned word accesses the guest's own code makes a few, and the test requires none, to show
 //! that the functions make none.
 

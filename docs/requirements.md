@@ -35,8 +35,9 @@ The default build is the CPU prover and needs none of this.
 - [Rust via rustup](https://www.rust-lang.org/tools/install), with the nightly the repository pins in
   [`rust-toolchain`](../rust-toolchain): `nightly-2026-09-27`. The CLI and host code (`pico-prover`)
   build with it. `cargo pico install` installs it as well, with its `rust-src` and `cargo`
-  components: Rust guests link the guest toolchain's prebuilt `std`, but a static library, or a
-  toolchain without a prebuilt `std`, builds `std` from those sources.
+  components: Rust guests link the guest toolchain's prebuilt `std`, but a static library, a guest
+  that turns `unaligned-scalar-mem` off, or a toolchain without a prebuilt `std`, builds `std` from
+  those sources.
 
 Install the CLI and the guest toolchain:
 

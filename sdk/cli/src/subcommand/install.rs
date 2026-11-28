@@ -36,12 +36,12 @@ use target_lexicon::Triple;
 use crate::{remove_path, run_captured, RUSTUP_TOOLCHAIN_NAME};
 
 const REPO: &str = "brevis-network/rust";
-const TOOLCHAIN_VERSION_TAG: &str = "pico-ae9fd31";
+const TOOLCHAIN_VERSION_TAG: &str = "pico-4e34c34";
 /// The nightly `TOOLCHAIN_VERSION_TAG` is built from. Rust guests link the toolchain's prebuilt
-/// `std`; the static library, and a toolchain without one, build `std` from source
-/// (`-Z build-std`), and a compiler builds only its own version's `std`, so the `rust-src` linked
-/// into the guest toolchain comes from this nightly. It moves with the guest compiler, not with
-/// the workspace's `rust-toolchain`.
+/// `std`; the static library, a guest that turns `unaligned-scalar-mem` off, and a toolchain
+/// without one, build `std` from source (`-Z build-std`), and a compiler builds only its own
+/// version's `std`, so the `rust-src` linked into the guest toolchain comes from this nightly. It
+/// moves with the guest compiler, not with the workspace's `rust-toolchain`.
 const GUEST_STD_NIGHTLY: &str = "nightly-2026-09-27";
 /// What a guest build takes from `GUEST_STD_NIGHTLY`'s sysroot, linked at the same path in the
 /// guest toolchain: the `std` sources, and a cargo, which the published archives do not ship.
@@ -59,16 +59,16 @@ struct PinnedAsset {
 
 const PINNED_ASSETS: &[PinnedAsset] = &[
     PinnedAsset {
-        tag: "pico-ae9fd31",
+        tag: "pico-4e34c34",
         target: "aarch64-apple-darwin",
-        size: 303_442_087,
-        sha256: "bf6e9cda00475ca8fe41748acc4a730e45cac1e52b01425dcfda809e2a9bc10c",
+        size: 303_424_866,
+        sha256: "40443b89b257d0baaa1905649c22bbc9e0e54978a93c126ff8e99da230fc4830",
     },
     PinnedAsset {
-        tag: "pico-ae9fd31",
+        tag: "pico-4e34c34",
         target: "x86_64-unknown-linux-gnu",
-        size: 378_492_661,
-        sha256: "4df75795be3305736534fcb56cb384bdaa4216397ef7cd5d53671132114b0a70",
+        size: 378_467_122,
+        sha256: "5ca8dae11d4982c6deaf9c3511b882c415d302a0db5d659920da83ec5740d5cc",
     },
 ];
 
@@ -186,11 +186,15 @@ impl Layout {
             .join(format!("rust-toolchain-{}.tar.gz", self.target))
     }
 
-    /// Release tags name the compiler's commit, which `rustc --version` prints in parentheses.
     fn reports_compiler(&self, version: &str) -> bool {
-        let commit = self.tag.strip_prefix("pico-").unwrap_or(&self.tag);
-        version.contains(&format!("({commit}"))
+        tag_names_compiler(&self.tag, version)
     }
+}
+
+/// Release tags name the compiler's commit, which `rustc --version` prints in parentheses.
+fn tag_names_compiler(tag: &str, version: &str) -> bool {
+    let commit = tag.strip_prefix("pico-").unwrap_or(tag);
+    version.contains(&format!("({commit}"))
 }
 
 /// The rustup `pico` is linked into: the user's, or the one under `home` as `RUSTUP_HOME`.
@@ -235,6 +239,13 @@ impl Rustup {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    /// `rustc +pico --version` when it runs but is not the compiler this `cargo pico install`
+    /// installs, e.g. one installed by an older release.
+    pub fn unpinned_compiler(&self) -> Option<String> {
+        let version = run_captured(self.rustc(RUSTUP_TOOLCHAIN_NAME).arg("--version")).ok()?;
+        (!tag_names_compiler(TOOLCHAIN_VERSION_TAG, &version)).then_some(version)
     }
 
     /// The directory `pico` links to now, if it links to one that runs.
@@ -801,7 +812,10 @@ mod tests {
     #[test]
     fn a_rustup_without_the_toolchain_reports_it_absent() {
         let home = tempfile::TempDir::new().unwrap();
-        assert!(!Rustup::with_home(home.path()).installed(RUSTUP_TOOLCHAIN_NAME));
+        let rustup = Rustup::with_home(home.path());
+        assert!(!rustup.installed(RUSTUP_TOOLCHAIN_NAME));
+        // Nothing to warn about: the build stops on the missing toolchain instead.
+        assert_eq!(rustup.unpinned_compiler(), None);
     }
 
     #[test]
@@ -811,7 +825,7 @@ mod tests {
             TOOLCHAIN_VERSION_TAG,
             "aarch64-apple-darwin",
         );
-        assert!(layout.reports_compiler("rustc 1.101.0-nightly (ae9fd31b7 2026-10-09)"));
+        assert!(layout.reports_compiler("rustc 1.101.0-nightly (4e34c3456 2026-10-09)"));
         assert!(!layout.reports_compiler("rustc 1.101.0-nightly (0000000aa 2026-10-09)"));
     }
 }
