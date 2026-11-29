@@ -22,6 +22,7 @@ pub use halt::*;
 pub use io::*;
 #[cfg(target_os = "zkvm")]
 pub(crate) use memory::sbrk;
+pub(crate) use memory::{extend_new_memory, out_of_memory, take_new_memory};
 pub use sys::*;
 pub use uint256_mul::*;
 // For the accelerators' hashes.

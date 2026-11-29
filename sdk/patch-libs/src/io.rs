@@ -1,10 +1,7 @@
 #![allow(unused_unsafe)]
-use crate::{syscall_hint_len, syscall_hint_read, syscall_write};
+use crate::{sys_alloc_aligned, syscall_hint_len, syscall_hint_read_new, syscall_write};
 use serde::{de::DeserializeOwned, Serialize};
-use std::{
-    alloc::Layout,
-    io::{Result, Write},
-};
+use std::io::{Result, Write};
 
 /// The file descriptor for public values.
 pub const FD_PUBLIC_VALUES: u32 = 3;
@@ -82,17 +79,15 @@ fn read_vec_raw() -> ReadVecResult {
     // Round up to multiple of 8 for whole-word alignment.
     let capacity = len.div_ceil(8) * 8;
 
-    // Allocate a buffer of the required length that is 8 byte aligned.
-    let layout = Layout::from_size_align(capacity, 8).expect("vec is too large");
+    // An 8-byte-aligned buffer of new memory: `HINT_READ` writes only into memory nothing has
+    // written, which a block the allocator hands out again was. `sys_alloc_aligned` sizes it as
+    // the SDK's allocator sizes a request of `capacity` bytes, so that the allocator takes it back
+    // when the vector is dropped.
+    let ptr = unsafe { sys_alloc_aligned(capacity, 8) };
 
-    // SAFETY: The layout was made through the checked constructor.
-    let ptr = unsafe { std::alloc::alloc(layout) };
-
-    // Read the vec into uninitialized memory. The syscall assumes the memory is
-    // uninitialized, which is true because the bump allocator does not dealloc, so a new
-    // alloc is always fresh.
+    // Read the vec into the new memory, where the hint lands without a copy.
     unsafe {
-        syscall_hint_read(ptr, len);
+        syscall_hint_read_new(ptr, len);
     }
 
     // Return the result.

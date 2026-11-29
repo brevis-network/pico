@@ -2,4 +2,30 @@
 
 What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next release is tagged.
 
-Nothing yet.
+## Guest heap
+
+- **Freed memory is used again.** `pico_sdk::heap::SimpleAlloc`, the allocator `entrypoint!`
+  registers, used to hand out every block from a bump pointer and never take one back, so a guest
+  ran out of heap once everything it had ever allocated passed `_heap_end`, however little it
+  held at the time. It now keeps freed blocks on free lists by size and hands them out again, so
+  only what a guest holds at once must fit, besides the hints it reads (next). See
+  [Heap](../guest-runtime.md#heap). (#156)
+- **Hints land in new memory.** `HINT_READ` refuses memory that was written before, which a
+  block handed out again was. `syscall_hint_read` now lands the hint in new memory of its own and
+  copies it to the destination, so that a `read_vec` of an older `pico-patch-libs`, which reads
+  into a block of the global allocator, still works: the patched curve crates (k256, p256,
+  bls12_381, bn) read their hints through one. The new `syscall_hint_read_new` lands a hint
+  directly, in new memory from `sys_alloc_aligned`; `read_vec` and `read_input` now read so.
+  `sys_alloc_aligned` makes its block as large as the allocator makes one for the same request,
+  so that the allocator can take it back, and at least 8-aligned. Every hint so takes new memory,
+  as before.
+- `pico-patch-libs`'s `read_vec` now calls `syscall_hint_read_new`, which only this `pico-sdk`
+  defines, so the two must move together: a guest that takes this `pico-patch-libs`, through a
+  patched crate say, on an older `pico-sdk` fails to link.
+- `read_vec` and `pico_sdk::io::read` now need `SimpleAlloc` as the global allocator, or std's,
+  which frees nothing: their buffer comes from `sys_alloc_aligned`, and another allocator would be
+  handed a block it did not make. A guest on std's allocator gets its blocks in `SimpleAlloc`'s
+  sizes, up to a quarter larger between 1 KiB and 1 MiB.
+- **The static library registers the same allocator** for its own Rust code: memory the
+  accelerators free in a C guest is used again too.
+- A guest rebuilt with this SDK has a new ELF, and so a new program key.
