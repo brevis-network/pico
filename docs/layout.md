@@ -9,7 +9,7 @@ The root workspace (`Cargo.toml`) has these members:
 | `sdk/cli` | `pico-cli` | the `cargo pico` subcommand: `install`, `build`, `execute`, `prove`, `aot`, `lib`, `new`. It has no `verify`; `prove --evm` runs gnark (`gnark/`) for the Groth16 step |
 | `sdk/prover` | `pico-prover` | the host prover: `Prover`, `ProverBuilder`, `Stdin`, `Phase`, `Proof`, `ProofArtifact`, `EvmBundle`. Its crate documentation is the API guide |
 | `sdk/sdk` | `pico-sdk` | the guest SDK: `entrypoint!`, `io` (`read_as`, `read_vec`, `commit`, `commit_bytes`), syscalls (`riscv_ecalls`), Poseidon2 hashing |
-| `sdk/patch-libs` | `pico-patch-libs` | syscall wrappers used by the patched crates (sha2, keccak, curves, BLS12-381, BN254, ...) |
+| `sdk/patch-libs` | `pico-patch-libs` | syscall wrappers used by the patched crates (sha2, keccak, curves, BLS12-381, BN254, ...). [Patched crates](./patched-crates.md) says how those crates and this repository pin each other |
 | `vm` | `pico-vm` | the zkVM: compiler, emulator, chips, and the machines of every phase (see below) |
 | `mle-core` | `pico-mle-core` | the MLE/WHIR STARK backend core (KoalaBear only): config, transcript, symbolic AIR, interactions, PCS / sumcheck / LogUp / WHIR prover and verifier, reference device, `StarkEngine`, and the soundness calculator |
 | `mle-cpu` | `pico-mle-cpu` | the row-major CPU device backend (`CpuBackend`, `CpuDevice`) for `pico-mle-core` |

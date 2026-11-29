@@ -26,8 +26,10 @@
 //! descriptors in [`io`].
 //!
 //! A patched crate that has not been moved to a pinned commit of dev still takes this crate from
-//! the `rv64` branch, which no longer follows dev. A change it needs goes there as well, until it
-//! pins dev too.
+//! the `rv64` branch, which no longer follows dev and gets no new changes: a crate that needs one
+//! moves to a pinned commit of dev first.
+//!
+//! `docs/patched-crates.md` has every pin, the cases, the checks at each step and the conventions.
 pub mod bls12381;
 pub mod bn254;
 pub mod ecdsa;
