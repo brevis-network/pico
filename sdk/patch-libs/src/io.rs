@@ -33,6 +33,12 @@ pub const FD_BLS12_381_SQRT: u32 = 12;
 /// The file descriptor through which to access `hook_bls12_381_inverse`.
 pub const FD_BLS12_381_INVERSE: u32 = 13;
 
+/// The file descriptor through which to access `hook_fp2_inverse`.
+pub const FD_FP2_INV: u32 = 14;
+
+/// The file descriptor through which to access `hook_fp2_sqrt`.
+pub const FD_FP2_SQRT: u32 = 15;
+
 /// A writer that writes to a file descriptor inside the zkVM.
 pub struct SyscallWriter {
     pub fd: u32,
