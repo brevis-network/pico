@@ -92,6 +92,18 @@ jobs:
           # The syscall map and the MLE air table each refuse nothing today; these pin both, so a
           # precompile losing support is a reviewed edit rather than a patch case turning red.
           cargo test --release -p pico-vm --test precompile_support
+      - name: Host hooks
+        run: |
+          # The fds the host serves, and known answers for the hooks a guest takes its hints from.
+          # The grep fails a filter a rename left matching nothing.
+          set -o pipefail
+          cargo test --release -p pico-vm --lib -- emulator::riscv::hook:: | tee hook-tests.log
+          grep -qE "test result: ok\. [1-9][0-9]* passed" hook-tests.log
+      - name: Double-scalar multiplication of pico-patch-libs
+        run: |
+          # Guests run it on the curve precompiles. Here it runs against a group's own arithmetic,
+          # with point types that refuse what the precompiles cannot prove.
+          cargo test --release -p pico-patch-libs --lib
       - name: Execution sink pins
         run: |
           # The unconstrained rollback, the boundary a cut writes and the guards on swapping a
