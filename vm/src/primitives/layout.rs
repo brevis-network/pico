@@ -37,8 +37,8 @@ pub const TEXT_START: u64 = 0x0020_0800;
 pub const STACK_TOP: u64 = MEMORY_SIZE;
 
 /// The stack's size, the same for every program, so a check on the guard below needs no
-/// per-program input. reth's deepest stack is 52 KiB (sp never below `0x77ff_3490` on blocks
-/// 17106222, 18884864, 24004465, 24005809 and 24600825), so this is about 150 times that.
+/// per-program input. reth's deepest stack is 51 KiB (sp never below `0x77ff_3288` on blocks
+/// 17106222, 18884864, 24004465, 24005809 and 24600825), so this is about 160 times that.
 pub const STACK_SIZE: u64 = 8 << 20;
 
 /// The lowest stack address.

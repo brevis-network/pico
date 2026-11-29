@@ -153,8 +153,8 @@ loader. The linker script carries its own copy, and `layout::tests::pico_ld_matc
 fails if the two differ.
 
 **The stack size is fixed**, the same for every program, so a check of the guard needs no
-per-program input. 8 MiB is about 150 times the deepest stack reth reaches (52 KiB, on blocks
-17106222, 18884864, 24004465, 24005809 and 24600825); its heap peaks at 56 MiB on 24600825.
+per-program input. 8 MiB is about 160 times the deepest stack reth reaches (51 KiB, on blocks
+17106222, 18884864, 24004465, 24005809 and 24600825); its heap peaks at 32 MiB on 24600825.
 
 ## Heap
 

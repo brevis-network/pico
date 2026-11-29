@@ -29,3 +29,7 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 - **The static library registers the same allocator** for its own Rust code: memory the
   accelerators free in a C guest is used again too.
 - A guest rebuilt with this SDK has a new ELF, and so a new program key.
+- **`perf/bench_data/rv64/reth-elf` is rebuilt** with this SDK. It commits the same bytes and
+  retires about 4% fewer instructions on the p99 blocks, and its heap peaks 23–32% lower (32 MiB
+  on 24600825, was 48). The whitelist is unchanged; an ethproofs VK bundle built from it must be
+  regenerated.
