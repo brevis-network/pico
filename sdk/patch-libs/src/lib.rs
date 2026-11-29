@@ -162,10 +162,16 @@ extern "C" {
     /// Returns the length of the next element in the hint stream.
     pub fn syscall_hint_len() -> usize;
 
-    /// Reads the next element in the hint stream into the given buffer.
+    /// Reads the next element in the hint stream into the given buffer, which may be any memory:
+    /// the hint lands in new memory and is copied there.
     pub fn syscall_hint_read(ptr: *mut u8, len: usize);
 
-    /// Allocates a buffer aligned to the given alignment.
+    /// Reads the next element in the hint stream into the given buffer, which must be new memory
+    /// from `sys_alloc_aligned` that nothing has written since: the run fails otherwise.
+    pub fn syscall_hint_read_new(ptr: *mut u8, len: usize);
+
+    /// Allocates `bytes` bytes of new memory, which nothing has written, aligned to `align`: what
+    /// a `syscall_hint_read_new` must write into.
     pub fn sys_alloc_aligned(bytes: usize, align: usize) -> *mut u8;
 
     /// Decompresses a BLS12-381 point.

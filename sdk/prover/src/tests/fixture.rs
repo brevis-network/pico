@@ -45,6 +45,13 @@ pub(super) const MEMORY_FUNCTIONS_ELF: &[u8] = include_bytes!(concat!(
     "/../../perf/bench_data/rv64/memory-functions-elf"
 ));
 
+/// The heap guest (`vm/examples/patch-testing/guests/heap`): it allocates more than the heap
+/// holds while freeing as it goes, and checks alignment, zeroed and reallocated contents and `sbrk`.
+pub(super) const HEAP_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/heap-elf"
+));
+
 /// The poseidon2 guest (`vm/examples/patch-testing/patches/poseidon2`); it reads its round count.
 pub(super) const POSEIDON2_ELF: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),

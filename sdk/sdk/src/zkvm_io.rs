@@ -9,9 +9,11 @@
 //! it into a buffer of its own, and every later call returns the same pointer and length.
 //! Reading on the first call, not in `_start`, leaves the stream alone for a guest that never
 //! calls `read_input`, so a Rust guest on `pico_sdk::io::read_vec` still reads from the first
-//! element. The buffer comes from the bump allocator, so a C guest needs no allocator of its own.
+//! element. The buffer is new memory from the heap's bump pointer (`sys_alloc_aligned`), so a C
+//! guest needs no allocator of its own.
 //! The input can be as large as what is left of the heap (`pico.ld`'s `_heap_start` to
-//! `_heap_end`) when `read_input` first runs. With no element left, the run fails
+//! `_heap_end`) when `read_input` first runs, less the rounding of its block to the allocator's
+//! sizes: up to a quarter for an input between 1 KiB and 1 MiB. With no element left, the run fails
 //! (`EmulationError::InsufficientInput`): the host always hands over one, empty for an empty input.
 //!
 //! **Output.** `write_output` writes to the public-values descriptor, like
@@ -21,7 +23,7 @@
 /// The input block: read on the first call, the same pointer and length on every call.
 #[cfg(target_os = "zkvm")]
 pub(crate) fn input_block() -> (*const u8, usize) {
-    use pico_patch_libs::{sys_alloc_aligned, syscall_hint_len, syscall_hint_read};
+    use pico_patch_libs::{sys_alloc_aligned, syscall_hint_len, syscall_hint_read_new};
 
     /// The block, once read. The guest has one thread.
     static mut INPUT: Option<(*const u8, usize)> = None;
@@ -32,11 +34,11 @@ pub(crate) fn input_block() -> (*const u8, usize) {
             return block;
         }
         let len = syscall_hint_len();
-        // `HINT_READ` needs an 8-byte-aligned destination that nothing has written, which the bump
-        // allocator's fresh memory is. At least one word, so that an empty block has a real
+        // `HINT_READ` needs an 8-byte-aligned destination that nothing has written, which new
+        // memory from `sys_alloc_aligned` is. At least one word, so that an empty block has a real
         // pointer too.
         let ptr = sys_alloc_aligned(len.div_ceil(8).max(1) * 8, 8);
-        syscall_hint_read(ptr, len);
+        syscall_hint_read_new(ptr, len);
         core::ptr::addr_of_mut!(INPUT).write(Some((ptr, len)));
         (ptr, len)
     }

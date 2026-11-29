@@ -153,8 +153,53 @@ loader. The linker script carries its own copy, and `layout::tests::pico_ld_matc
 fails if the two differ.
 
 **The stack size is fixed**, the same for every program, so a check of the guard needs no
-per-program input. 8 MiB is about 150 times the deepest stack reth reaches (52 KiB, on blocks
-17106222, 18884864, 24004465, 24005809 and 24600825); its heap peaks at 56 MiB on 24600825.
+per-program input. 8 MiB is about 160 times the deepest stack reth reaches (51 KiB, on blocks
+17106222, 18884864, 24004465, 24005809 and 24600825); its heap peaks at 32 MiB on 24600825.
+
+## Heap
+
+A Rust guest allocates through `pico_sdk::heap::SimpleAlloc`, which `pico_sdk::entrypoint!`
+registers, as the static library does for its own Rust code. New memory comes from one bump
+pointer, between `_heap_start` and `_heap_end`, which only moves up and which `sbrk` moves too. A
+freed block goes on a free list, and a later request of its size takes it from there:
+
+- Up to 1 KiB, a request takes a block of its size rounded up to 8 bytes, and up to 1 MiB one of
+  the next of four sizes an octave (1280, 1536, 1792, 2048, 2560, ...): it wastes less than a
+  fifth of the block. Each size has a list, and the block freed last is taken first.
+- Above 1 MiB, a block keeps its own size, on one list. A request takes the smallest that holds
+  it, and what is left over goes back on the lists.
+- With no block listed, a request takes new memory; with the heap used up, it splits a block of a
+  larger size. Only then does the run end as `OutOfMemory`.
+- `realloc` keeps the block when the new size takes the same one, gives back the tail when it
+  shrinks, and grows the block in place when it is the last the bump pointer handed out.
+
+So, hints aside (below), the heap runs out when what a guest holds at once does not fit in it, not
+when everything it has ever allocated does not. A guest that registers no allocator of its own
+gets std's for the zkVM target, which takes every block from `sys_alloc_aligned`, in the sizes
+above, and frees none. A C library's `malloc` keeps its own heap, which grows through `sbrk`.
+
+**A hint lands in new memory.** `HINT_READ` writes a hint as the initial value of the memory it
+lands in, and fails the run (`InvalidHintRead`) if that memory was written before, as a freed
+block was. So `syscall_hint_read` lands the hint in new memory of its own, from
+`sys_alloc_aligned`, copies it to the destination it was given and frees the landing block: it
+takes any destination, as a `read_vec` of an older `pico-patch-libs` needs, which reads into a
+block of the global allocator (the patched curve crates read their hints through one).
+`syscall_hint_read_new` lands a hint where it is told, which must be new memory from
+`sys_alloc_aligned`; `read_vec` and `read_input` read so, without the copy. A block from
+`sys_alloc_aligned` is as large as the allocator makes one for the same request, so `read_vec`'s
+vector, once dropped, goes on a list like any other block. That needs `SimpleAlloc` as the global
+allocator, or std's, which frees nothing: a guest that registers another must not use `read_vec`
+or `pico_sdk::io::read`, whose dropped buffer would hand that allocator a block it did not make.
+
+Every hint takes new memory, so all the hints a guest reads must fit in the heap together, though
+a hint's block, once freed, can serve any other request. With a global allocator other than
+`SimpleAlloc`, std's included, nothing takes a block back from the lists, so the landing blocks of
+`syscall_hint_read` are not used again.
+
+**Memory nothing has written has no value the proof fixes.** Outside the program image, which
+includes `.bss`, a word's first value is the prover's to choose (a hint's is), so a guest must not
+read memory it has not written. The allocator writes a free block's link when the block is freed,
+and `alloc_zeroed` writes its zeros.
 
 ## ELF loading
 
@@ -204,8 +249,9 @@ The runtime exports the zkevm-standards IO interface (`zkvm_io.h`) with C ABI, f
 
 - **The input is one block, handed over unchanged:** no length prefix, no encoding. On the host
   it is one element of the input stream.
-- **The first `read_input` call reads it.** It reads the next element into a buffer from the
-  bump allocator, and every later call returns the same pointer and length.
+- **The first `read_input` call reads it.** It reads the next element into new memory from the
+  heap's bump pointer (see [Heap](#heap)), and every later call returns the same pointer and
+  length.
 - **`_start` does not read it.** A guest that never calls `read_input` keeps its stream intact:
   a Rust guest on `pico_sdk::io::read_vec` reads from the first element as before.
 - **The input can be as large as the heap left when `read_input` first runs.**

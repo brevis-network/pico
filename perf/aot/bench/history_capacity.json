@@ -9,7 +9,7 @@
   },
   "blocks": [
     {
-      "elf_sha256": "0aaec9fa631a9086110825093dbba1dcd52d8527321527dff12e7becd1534746",
+      "elf_sha256": "860fd4ca3da9ac4cdf9095d728f58b814720f2792da4838231f86bc977fd5b85",
       "input_sha256": [
         "556a0bc9d7604afe73fa7b0899112fc7f35b3607c56da2494e83f1ab1214b645"
       ],
@@ -17,7 +17,7 @@
         "file:reth-23993050.bin"
       ],
       "tree": {
-        "commit": "f86f86402",
+        "commit": "257884c70",
         "dirty": false
       },
       "replay_split": {
@@ -34,83 +34,83 @@
         },
         {
           "table": "reads",
-          "rows": 14420870,
-          "chunk": 30
+          "rows": 14548933,
+          "chunk": 7
         },
         {
           "table": "writes",
-          "rows": 7603958,
-          "chunk": 35
+          "rows": 7594453,
+          "chunk": 7
         },
         {
           "table": "operand_exceptions",
-          "rows": 380,
+          "rows": 420,
           "chunk": 4
         },
         {
           "table": "syscalls",
-          "rows": 92736,
+          "rows": 100080,
           "chunk": 4
         },
         {
           "table": "add",
-          "rows": 2700406,
+          "rows": 2623026,
           "chunk": 3
         },
         {
           "table": "sub",
-          "rows": 285594,
+          "rows": 289946,
           "chunk": 3
         },
         {
           "table": "mul",
-          "rows": 102853,
+          "rows": 97568,
           "chunk": 6
         },
         {
           "table": "bitwise",
-          "rows": 1050374,
-          "chunk": 4
+          "rows": 945965,
+          "chunk": 35
         },
         {
           "table": "shift_left",
-          "rows": 1019055,
+          "rows": 1001208,
           "chunk": 1
         },
         {
           "table": "shift_right",
-          "rows": 1049504,
+          "rows": 1033498,
           "chunk": 1
         },
         {
           "table": "lt",
-          "rows": 201406,
-          "chunk": 5
+          "rows": 139706,
+          "chunk": 6
         },
         {
           "table": "divrem",
-          "rows": 817,
+          "rows": 990,
           "chunk": 8
         },
         {
           "table": "memory",
-          "rows": 4283972,
+          "rows": 4366403,
           "chunk": 7
         },
         {
           "table": "ecall",
-          "rows": 93498,
+          "rows": 100922,
           "chunk": 4
         },
         {
           "table": "branch",
-          "rows": 2509187,
+          "rows": 2511430,
           "chunk": 1
         }
       ]
     },
     {
-      "elf_sha256": "0aaec9fa631a9086110825093dbba1dcd52d8527321527dff12e7becd1534746",
+      "elf_sha256": "860fd4ca3da9ac4cdf9095d728f58b814720f2792da4838231f86bc977fd5b85",
       "input_sha256": [
         "622e12f6ab93780df3fee61a85fa62599aed8c402e03ca1355ff84f6346c3e46"
       ],
@@ -118,7 +118,7 @@
         "file:reth-17106222.bin"
       ],
       "tree": {
-        "commit": "f86f86402",
+        "commit": "257884c70",
         "dirty": false
       },
       "replay_split": {
@@ -126,21 +126,21 @@
         "chunks": 1,
         "from_chunk": null
       },
-      "chunks": 7,
+      "chunks": 6,
       "max_rows": [
         {
           "table": "steps",
-          "rows": 8387644,
+          "rows": 8387668,
           "chunk": 1
         },
         {
           "table": "reads",
-          "rows": 14105513,
+          "rows": 14174666,
           "chunk": 4
         },
         {
           "table": "writes",
-          "rows": 7397687,
+          "rows": 7393582,
           "chunk": 5
         },
         {
@@ -150,62 +150,62 @@
         },
         {
           "table": "syscalls",
-          "rows": 92617,
+          "rows": 92594,
           "chunk": 3
         },
         {
           "table": "add",
-          "rows": 2721919,
+          "rows": 2629382,
           "chunk": 2
         },
         {
           "table": "sub",
-          "rows": 288417,
+          "rows": 290871,
           "chunk": 2
         },
         {
           "table": "mul",
-          "rows": 93306,
+          "rows": 92012,
           "chunk": 4
         },
         {
           "table": "bitwise",
-          "rows": 1039691,
+          "rows": 865550,
           "chunk": 3
         },
         {
           "table": "shift_left",
-          "rows": 967788,
+          "rows": 961219,
           "chunk": 1
         },
         {
           "table": "shift_right",
-          "rows": 964766,
+          "rows": 960249,
           "chunk": 1
         },
         {
           "table": "lt",
-          "rows": 182141,
-          "chunk": 3
+          "rows": 127876,
+          "chunk": 4
         },
         {
           "table": "divrem",
-          "rows": 683,
+          "rows": 986,
           "chunk": 4
         },
         {
           "table": "memory",
-          "rows": 3366856,
+          "rows": 3427341,
           "chunk": 5
         },
         {
           "table": "ecall",
-          "rows": 93463,
+          "rows": 93440,
           "chunk": 3
         },
         {
           "table": "branch",
-          "rows": 2480712,
+          "rows": 2497981,
           "chunk": 1
         }
       ]
@@ -221,14 +221,14 @@
     {
       "table": "reads",
       "row_bytes": 16,
-      "max_rows": 14420870,
-      "capacity": 15862957
+      "max_rows": 14548933,
+      "capacity": 16003827
     },
     {
       "table": "writes",
       "row_bytes": 24,
-      "max_rows": 7603958,
-      "capacity": 8364354
+      "max_rows": 7594453,
+      "capacity": 8353899
     },
     {
       "table": "operand_exceptions",
@@ -239,75 +239,75 @@
     {
       "table": "syscalls",
       "row_bytes": 40,
-      "max_rows": 92736,
-      "capacity": 102010
+      "max_rows": 100080,
+      "capacity": 110088
     },
     {
       "table": "add",
       "row_bytes": 4,
-      "max_rows": 2721919,
-      "capacity": 2994111
+      "max_rows": 2629382,
+      "capacity": 2892321
     },
     {
       "table": "sub",
       "row_bytes": 4,
-      "max_rows": 288417,
-      "capacity": 317259
+      "max_rows": 290871,
+      "capacity": 319959
     },
     {
       "table": "mul",
       "row_bytes": 4,
-      "max_rows": 102853,
-      "capacity": 113139
+      "max_rows": 97568,
+      "capacity": 107325
     },
     {
       "table": "bitwise",
       "row_bytes": 4,
-      "max_rows": 1050374,
-      "capacity": 1155412
+      "max_rows": 945965,
+      "capacity": 1040562
     },
     {
       "table": "shift_left",
       "row_bytes": 4,
-      "max_rows": 1019055,
-      "capacity": 1120961
+      "max_rows": 1001208,
+      "capacity": 1101329
     },
     {
       "table": "shift_right",
       "row_bytes": 4,
-      "max_rows": 1049504,
-      "capacity": 1154455
+      "max_rows": 1033498,
+      "capacity": 1136848
     },
     {
       "table": "lt",
       "row_bytes": 4,
-      "max_rows": 201406,
-      "capacity": 221547
+      "max_rows": 139706,
+      "capacity": 153677
     },
     {
       "table": "divrem",
       "row_bytes": 4,
-      "max_rows": 817,
-      "capacity": 899
+      "max_rows": 990,
+      "capacity": 1089
     },
     {
       "table": "memory",
       "row_bytes": 4,
-      "max_rows": 4283972,
-      "capacity": 4712370
+      "max_rows": 4366403,
+      "capacity": 4803044
     },
     {
       "table": "ecall",
       "row_bytes": 4,
-      "max_rows": 93498,
-      "capacity": 102848
+      "max_rows": 100922,
+      "capacity": 111015
     },
     {
       "table": "branch",
       "row_bytes": 4,
-      "max_rows": 2509187,
-      "capacity": 2760106
+      "max_rows": 2511430,
+      "capacity": 2762573
     }
   ],
-  "slot_bytes": 701786188
+  "slot_bytes": 703218848
 }
