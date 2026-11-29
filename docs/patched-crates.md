@@ -12,6 +12,7 @@ steps and checks for moving one.
 |---|---|---|---|
 | a patched crate that uses `pico-patch-libs` | `pico-patch-libs` | a commit of this repository's dev branch (`rev`) | the crate's `Cargo.toml`, and its `Cargo.lock` where it commits one |
 | this repository | each patched crate | a commit (`rev`) | `sdk/sdk/Cargo.toml` for the crates `pico-sdk` links; `perf/bench_apps/Cargo.toml`; each guest's `Cargo.toml` under `vm/examples/patch-testing/patches/`; and the three lockfiles, `Cargo.lock`, `perf/bench_apps/Cargo.lock` and `vm/examples/patch-testing/Cargo.lock` |
+| `kzg-rs` | `bls12_381` | a commit (`rev`), in its dependencies and its build dependencies | `kzg-rs`'s `Cargo.toml` and `Cargo.lock` |
 | a guest outside this repository | `pico-sdk`, and through it the crates the SDK links | its own lockfile | the guest's repository. A patched crate the guest uses directly is named in the guest's own `[patch.crates-io]` table, as in `perf/bench_apps/Cargo.toml` |
 
 Not every patched crate uses `pico-patch-libs`: the hash crates make their syscalls themselves. A
@@ -19,13 +20,14 @@ guest's `Cargo.lock` shows which crates depend on the library, and on which copy
 that has not been moved to a pinned commit of dev takes the library from a branch, `rv64` for the
 crates of the RV64 target, and that branch no longer follows dev.
 
-Two things do not go through a pin:
+One thing does not go through a pin: the two guest workspaces in this repository,
+`vm/examples/patch-testing` and `perf/bench_apps`, patch `pico-patch-libs` to the copy in the tree.
+Their guests always run the library as it is here, so they do not show whether a patched crate
+still builds against the commit it pinned.
 
-- The two guest workspaces in this repository, `vm/examples/patch-testing` and `perf/bench_apps`,
-  patch `pico-patch-libs` to the copy in the tree. Their guests always run the library as it is
-  here, so they do not show whether a patched crate still builds against the commit it pinned.
-- `kzg-rs` depends on `bls12_381` by branch name. Which commit a guest gets is decided by the
-  lockfile of whoever builds it.
+`kzg-rs` is a patched crate that depends on another one. When `bls12_381` moves, `kzg-rs` moves
+its pin of it, and this repository then moves its pin of `kzg-rs` beside its pin of `bls12_381`.
+Otherwise a guest that uses both links two different `bls12_381`.
 
 A guest outside those two workspaces therefore links several copies of `pico-patch-libs`: the one
 `pico-sdk` depends on, and one for each commit the patched crates pin.
@@ -110,7 +112,8 @@ Here, after the pin of a crate moved:
   `perf/bench_apps` and `vm/examples/patch-testing`.
 - The crate's guests under `vm/examples/patch-testing/patches/`, executed and proved:
   `cargo pico build` in `app`, then `cargo run --release` in `prover`.
-- In `perf/bench_apps/Cargo.lock`, the commit `kzg-rs` resolves `bls12_381` to.
+- In `perf/bench_apps/Cargo.lock`, one `bls12_381`: the commit `kzg-rs` pins is the one
+  `pico-sdk` pins.
 - An entry in `docs/release-notes/unreleased.md` when the move changes which prover or SDK a guest
   needs.
 
@@ -128,8 +131,9 @@ digests: `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test serial
 - **Branch names in the patched crates' repositories.** A branch is named after the Pico release
   its crate needs at least, prover and SDK: `pico-vX.Y.Z`. A change that needs a newer Pico opens
   the next branch; one that does not goes onto the current branch. `elliptic-curves` holds `k256`
-  and `p256` on separate branches, `k256-pico-vX.Y.Z` and `p256-pico-vX.Y.Z`. Older branches keep
-  their names.
+  and `p256` on separate branches, `k256-pico-vX.Y.Z` and `p256-pico-vX.Y.Z`. `kzg-rs`, whose
+  branches carry its own version, appends it: `pico-vX.Y.Z-0.2.8`. Older branches keep their
+  names.
 - **The `rv64` branch of this repository gets no new changes.** A change to `pico-patch-libs`
   goes to dev, and a crate that needs it moves to a pinned commit of dev.
 - **Before a release is tagged**, for each patched crate: `git diff <its pinned rev>..dev --
