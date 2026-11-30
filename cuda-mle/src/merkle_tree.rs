@@ -101,6 +101,20 @@ impl BatchQueryMerkle for mle_core::config::koala_bear_poseidon2::Digest {
     }
 }
 
+/// One BN254 element as a digest: the embed config's (`KoalaBearBn254Poseidon2Config` in pico-vm).
+/// This crate has no BN254 hash; the impl is here because the trait is, for a `GpuMerkleHash`
+/// declared with its kernels elsewhere.
+impl BatchQueryMerkle for [p3_bn254::Bn254; 1] {
+    fn reconstruct_from_words(out: &[u32], base: usize) -> Self {
+        let limbs: [u64; 4] =
+            from_fn(|i| u64::from(out[base + 2 * i]) | (u64::from(out[base + 2 * i + 1]) << 32));
+        // SAFETY: `Bn254` is a single `[u64; 4]`, the Montgomery form (R = 2^256) in little-endian
+        // limbs, which is what a BN254 kernel writes; `transmute` checks the size. As for
+        // KoalaBear above, a reinterpretation, never a re-encoding.
+        [unsafe { std::mem::transmute::<[u64; 4], p3_bn254::Bn254>(limbs) }]
+    }
+}
+
 pub struct MerkleTreeGpu<FieldT, D> {
     /// Matrix whose rows are hashed into the leaf digests (the bottom digest layer).
     ///
@@ -200,7 +214,7 @@ impl<FieldT: Copy + Send + Sync + 'static, D: Copy + Send + Sync + 'static>
         MH::new_merkle_tree(matrix, rows_per_query, cache_backing_matrix)
     }
 
-    pub(crate) fn new_generic_with_hash<MH: GpuMerkleHash<Digest = D, BaseField = FieldT>>(
+    pub fn new_generic_with_hash<MH: GpuMerkleHash<Digest = D, BaseField = FieldT>>(
         matrix: DeviceMatrix<FieldT>,
         rows_per_query: usize,
         cache_backing_matrix: bool,

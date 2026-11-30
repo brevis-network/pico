@@ -37,6 +37,7 @@ bytesize = "2.0"
 # p3
 p3-field.workspace = true
 p3-koala-bear.workspace = true
+p3-bn254.workspace = true
 p3-dft.workspace = true
 p3-util.workspace = true
 p3-symmetric.workspace = true

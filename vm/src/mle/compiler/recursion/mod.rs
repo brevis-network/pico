@@ -93,6 +93,7 @@ mod builder_global_logup;
 mod builder_ir;
 mod builder_mle;
 mod builder_transcript;
+pub mod custom;
 mod lowering;
 mod lowering_global_logup;
 

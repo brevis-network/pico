@@ -1309,6 +1309,7 @@ dependencies = [
  "glob",
  "itertools 0.13.0",
  "metrics",
+ "p3-bn254",
  "p3-dft",
  "p3-field",
  "p3-koala-bear",

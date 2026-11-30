@@ -76,7 +76,7 @@ pub type GpuPbKb = cuda_mle::GenericGpuBackend<cuda_mle::hash_scheme::KoalaBearP
 /// Bridge one chip's GPU-generated trace (row-major pool allocation) to a col-major cuda-mle
 /// [`DeviceMatrix`]. The pool allocation is parked in `live` — the caller must keep it alive until
 /// the per-thread stream is synchronized (the transpose reads it asynchronously).
-pub(crate) fn trace_to_col_major<'a>(
+pub fn trace_to_col_major<'a>(
     trace: TraceData<'a, Kb>,
     live: &mut Vec<DevicePoolAllocation<'a, Kb>>,
 ) -> DeviceMatrix<Kb> {

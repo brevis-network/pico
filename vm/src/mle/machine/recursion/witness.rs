@@ -2266,3 +2266,68 @@ mod wavefront {
         Ok(Wave::Planned)
     }
 }
+
+// ─── Custom programs ─────────────────────────────────────────────────────
+
+/// Where one [`setup_for_custom_program`] run spent its time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CustomSetupTiming {
+    pub derive_us: u128,
+    pub witness_ms: u128,
+    pub emulate_ms: u128,
+    pub split: bool,
+}
+
+/// Execute a custom program (`compiler::recursion::custom`) over its children, producing the
+/// recursion record. The program reads each child's proof stream in program order and
+/// nothing else — no global LogUp hints, whitelist paths or completeness inverse — so its stream is the
+/// combine layer's per-child part alone. Failed in-circuit assertions are recorded, not raised
+/// (release builds); the caller counts them.
+pub fn setup_for_custom_program(
+    children: &[CombineChild],
+    program: Arc<RecursionProgram<Kb>>,
+) -> (RecursionRecord<Kb>, CustomSetupTiming) {
+    for (vk, proof, layout) in children {
+        walker_xcheck(vk, proof, layout, None);
+    }
+    let perm = default_koalabear_poseidon2_16();
+    let mut runtime =
+        Runtime::<Kb, EF, _, _, KOALABEAR_S_BOX_DEGREE>::new(Arc::clone(&program), perm);
+    let t_witness = std::time::Instant::now();
+    let mut derive_us = 0;
+    for (vk, proof, layout) in children {
+        let t_derive = std::time::Instant::now();
+        let query_indices = derive_whir_query_indices(vk, proof, layout);
+        derive_us += t_derive.elapsed().as_micros();
+        push_proof_to_witness_stream(
+            &mut runtime.witness_stream,
+            layout,
+            vk,
+            proof,
+            &query_indices,
+            // `verify_child` bakes the child's vk pre-hash, so the stream does not carry it.
+            true,
+        );
+    }
+    let witness_ms = t_witness.elapsed().as_millis();
+    assert_hint_count("custom", &program, &runtime.witness_stream);
+    let t_emulate = std::time::Instant::now();
+    let split = if *flags::REC_PARALLEL_CHILDREN {
+        runtime
+            .run_split()
+            .expect("custom recursion runtime failed")
+    } else {
+        runtime.run().expect("custom recursion runtime failed");
+        false
+    };
+    let emulate_ms = t_emulate.elapsed().as_millis();
+    (
+        runtime.record,
+        CustomSetupTiming {
+            derive_us,
+            witness_ms,
+            emulate_ms,
+            split,
+        },
+    )
+}
