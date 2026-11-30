@@ -143,6 +143,12 @@ pub enum AotError {
     /// An AOT factory, for the snapshot thread or the replay workers, was installed through
     /// `pico_vm::emulator::aot` directly, so which program the process runs is unknown.
     ForeignFactory,
+    /// [`activate`](crate::activate) asked for another program while a lease on the current one
+    /// is held: a run on it is in flight.
+    Busy {
+        active: [u8; 32],
+        requested: [u8; 32],
+    },
 }
 
 impl AotError {
@@ -201,6 +207,13 @@ impl fmt::Display for AotError {
                 f,
                 "an AOT factory was installed without `pico_aot_runtime::register`, so the program \
                  this process runs is unknown"
+            ),
+            Self::Busy { active, requested } => write!(
+                f,
+                "cannot switch the AOT program to the one for ELF {} while a run on the one for \
+                 ELF {} is in flight",
+                Sha256Hex(requested),
+                Sha256Hex(active)
             ),
         }
     }

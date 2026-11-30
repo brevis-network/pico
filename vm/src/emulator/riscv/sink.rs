@@ -11,7 +11,6 @@ use crate::{
             ruled_operands, Access, ExecutionHistory, OperandException, ReadAccess, Slots, Step,
             UnalignedStep,
         },
-        history_arena,
         public_values_compat::encode_public_value_pc_limbs,
         record::{AluStream, EmulationRecord},
         record_slots,
@@ -125,8 +124,9 @@ fn close_record(
 ///
 /// A chunk's history takes its slot of the process's history arena with its first write, so that
 /// write waits while the process holds its bound of records ([`record_slots`]) and, on a pipeline
-/// replay, until every earlier chunk of the run holds one ([`history_arena::order`]); a process
-/// with no bound writes on the heap. An unconstrained block's history is dropped at its end, so it
+/// replay, until every earlier chunk of the run holds one
+/// ([`history_arena::order`](super::history_arena::order)); a process with no bound writes on the
+/// heap. An unconstrained block's history is dropped at its end, so it
 /// takes none.
 #[derive(Default)]
 struct HistoryWriter {
@@ -187,21 +187,13 @@ impl HistoryWriter {
     #[inline(never)]
     fn seek_slot(&mut self) {
         self.slot_sought = true;
-        if let Some(arena) = record_slots::history_arena() {
-            let history = &self.history;
-            assert!(
-                history.steps.is_empty() && history.syscalls.is_empty(),
-                "a history moved to a slot after its first write"
-            );
-            let chunk = history.chunk;
-            let taken = history_arena::order::with_turn(|turn| match turn {
-                Some(turn) => arena.take_in_turn(chunk, turn),
-                None => Some(arena.take(chunk)),
-            });
-            // None once the run has failed: the history stays on the heap, and the replay ends.
-            if let Some(taken) = taken {
-                self.history = taken;
-            }
+        let history = &self.history;
+        assert!(
+            history.steps.is_empty() && history.syscalls.is_empty(),
+            "a history moved to a slot after its first write"
+        );
+        if let Some(taken) = record_slots::take_history_slot(history.chunk) {
+            self.history = taken;
         }
     }
 

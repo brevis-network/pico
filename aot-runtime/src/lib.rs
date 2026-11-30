@@ -61,7 +61,9 @@ pub mod types;
 pub use dispatch::{lookup_block_fn, set_lookup_block_fn};
 pub use emulator::{AotEmulatorCore, Recorder};
 pub use program::{AotError, AotProgram};
-pub use snapshot_runtime::{register, register_interpreted};
+pub use snapshot_runtime::{
+    activate, activate_interpreted, register, register_interpreted, AotLease,
+};
 pub use types::{BlockFn, NextStep, RecordBlockFn, RecordStep};
 
 /// Whether the `recorder-check` feature is on, for a harness to report which build it ran.
