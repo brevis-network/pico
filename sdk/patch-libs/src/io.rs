@@ -66,6 +66,12 @@ pub struct ReadVecResult {
     pub capacity: usize,
 }
 
+/// The bytes a hint of `len` bytes lands in: `len` rounded up to whole dwords, or `None` when that
+/// does not fit. The length comes from the host, so it is not rounded with wrapping arithmetic.
+fn hint_capacity(len: usize) -> Option<usize> {
+    len.checked_next_multiple_of(8)
+}
+
 /// Read a buffer from the input stream.
 ///
 /// The buffer is read into uninitialized memory.
@@ -82,14 +88,20 @@ fn read_vec_raw() -> ReadVecResult {
         };
     }
 
-    // Round up to multiple of 8 for whole-word alignment.
-    let capacity = len.div_ceil(8) * 8;
+    // Whole dwords, since a hint lands a dword at a time.
+    let capacity = hint_capacity(len).expect("the hint is too long");
 
-    // An 8-byte-aligned buffer of new memory: `HINT_READ` writes only into memory nothing has
-    // written, which a block the allocator hands out again was. `sys_alloc_aligned` sizes it as
-    // the SDK's allocator sizes a request of `capacity` bytes, so that the allocator takes it back
-    // when the vector is dropped.
-    let ptr = unsafe { sys_alloc_aligned(capacity, 8) };
+    let ptr = if capacity == 0 {
+        // An empty hint lands nowhere, so it takes no memory: its pointer dangles, aligned, as an
+        // empty vector's does.
+        std::ptr::NonNull::<u64>::dangling().as_ptr().cast::<u8>()
+    } else {
+        // An 8-byte-aligned buffer of new memory: `HINT_READ` writes only into memory nothing has
+        // written, which a block the allocator hands out again was. `sys_alloc_aligned` sizes it
+        // as the SDK's allocator sizes a request of `capacity` bytes, so that the allocator takes
+        // it back when the vector is dropped.
+        unsafe { sys_alloc_aligned(capacity, 8) }
+    };
 
     // Read the vec into the new memory, where the hint lands without a copy.
     unsafe {
@@ -222,4 +234,26 @@ pub fn hint_slice(buf: &[u8]) {
 /// ```
 pub fn write(fd: u32, buf: &[u8]) {
     SyscallWriter { fd }.write_all(buf).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hint_capacity;
+
+    #[test]
+    fn a_hint_lands_in_whole_dwords() {
+        assert_eq!(hint_capacity(0), Some(0));
+        assert_eq!(hint_capacity(1), Some(8));
+        assert_eq!(hint_capacity(8), Some(8));
+        assert_eq!(hint_capacity(9), Some(16));
+        assert_eq!(hint_capacity(usize::MAX - 7), Some(usize::MAX - 7));
+    }
+
+    /// A length within seven of `usize::MAX` has no multiple of eight above it.
+    #[test]
+    fn a_length_that_cannot_be_rounded_up_is_refused() {
+        for len in usize::MAX - 6..usize::MAX {
+            assert_eq!(hint_capacity(len), None);
+        }
+    }
 }

@@ -37,7 +37,10 @@ pub(crate) fn input_block() -> (*const u8, usize) {
         // `HINT_READ` needs an 8-byte-aligned destination that nothing has written, which new
         // memory from `sys_alloc_aligned` is. At least one word, so that an empty block has a real
         // pointer too.
-        let ptr = sys_alloc_aligned(len.div_ceil(8).max(1) * 8, 8);
+        let capacity = len
+            .checked_next_multiple_of(8)
+            .expect("the input is too long");
+        let ptr = sys_alloc_aligned(capacity.max(8), 8);
         syscall_hint_read_new(ptr, len);
         core::ptr::addr_of_mut!(INPUT).write(Some((ptr, len)));
         (ptr, len)
