@@ -70,8 +70,8 @@ pub extern "C" fn syscall_hint_len() -> usize {
 /// that memory was written before, as a block the heap allocator hands out again was. So the hint
 /// lands in new memory of its own, from `sys_alloc_aligned`, which is copied to `ptr` and then
 /// freed. A `read_vec` of an older `pico-patch-libs` reads through this, into a block of the global
-/// allocator: the patched curve crates' hints do. [`syscall_hint_read_new`] lands a hint where it
-/// is told, without the copy.
+/// allocator: the hints of a patched crate that pins the library from before
+/// [`syscall_hint_read_new`] do. That function lands a hint where it is told, without the copy.
 #[allow(unused_variables)]
 #[no_mangle]
 pub extern "C" fn syscall_hint_read(ptr: *mut u8, len: usize) {

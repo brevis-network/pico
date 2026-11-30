@@ -334,6 +334,178 @@ fn in_place() {
     assert_eq!(base, [0, 2]);
 }
 
+/// The sum of two encoded G1 points, `None` for [`ZKVM_EFAIL`].
+fn bls12_g1_add(a: &[u8; 96], b: &[u8; 96]) -> Option<[u8; 96]> {
+    let mut sum = [0xcc; 96];
+    let status = unsafe { zkvm_bls12_g1_add(a, b, &mut sum) };
+    assert!(status == ZKVM_EOK || status == ZKVM_EFAIL);
+    (status == ZKVM_EOK).then_some(sum)
+}
+
+/// The sum of two encoded G2 points, `None` for [`ZKVM_EFAIL`].
+fn bls12_g2_add(a: &[u8; 192], b: &[u8; 192]) -> Option<[u8; 192]> {
+    let mut sum = [0xcc; 192];
+    let status = unsafe { zkvm_bls12_g2_add(a, b, &mut sum) };
+    assert!(status == ZKVM_EOK || status == ZKVM_EFAIL);
+    (status == ZKVM_EOK).then_some(sum)
+}
+
+/// The base field's modulus.
+const BLS12_P: &str = "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab";
+
+/// geth's `matter_g1_add_0` and `matter_g2_add_0`.
+#[test]
+fn bls12_add_known_answers() {
+    let a = unhex_array(
+        "12196c5a43d69224d8713389285f26b98f86ee910ab3dd668e413738282003cc5b7357af9a7af54bb713d62255e80f5606ba8102bfbeea4416b710c73e8cce3032c31c6269c44906f8ac4f7874ce99fb17559992486528963884ce429a992fee",
+    );
+    let b = unhex_array(
+        "0001101098f5c39893765766af4512a0c74e1bb89bc7e6fdf14e3e7337d257cc0f94658179d83320b99f31ff94cd2bac03e1a9f9f44ca2cdab4f43a1a3ee3470fdf90b2fc228eb3b709fcd72f014838ac82a6d797aeefed9a0804b22ed1ce8f7",
+    );
+    let sum = unhex_array(
+        "1466e1373ae4a7e7ba885c5f0c3ccfa48cdb50661646ac6b779952f466ac9fc92730dcaed9be831cd1f8c4fefffd52090c1fb750d2285d4ca0378e1e8cdbf6044151867c34a711b73ae818aee6dbe9e886f53d7928cc6ed9c851e0422f609b11",
+    );
+    assert_eq!(bls12_g1_add(&a, &b), Some(sum));
+    // The sum may be written over the first point.
+    let mut in_place = a;
+    let p: *mut [u8; 96] = &mut in_place;
+    assert_eq!(unsafe { zkvm_bls12_g1_add(p, &b, p) }, ZKVM_EOK);
+    assert_eq!(in_place, sum);
+
+    let a = unhex_array(
+        "039b10ccd664da6f273ea134bb55ee48f09ba585a7e2bb95b5aec610631ac49810d5d616f67ba0147e6d1be476ea220e00fbcdff4e48e07d1f73ec42fe7eb026f5c30407cfd2f22bbbfe5b2a09e8a7bb4884178cb6afd1c95f80e646929d300401ed3b0e71acb0adbf44643374edbf4405af87cfc0507db7e8978889c6c3afbe9754d1182e98ac3060d64994d31ef5761681a2bf65b83be5a2ca50430949b6e2a099977482e9405b593f34d2ed877a3f0d1bddc37d0cec4d59d7df74b2b8f2df",
+    );
+    let b = unhex_array(
+        "17c9fcf0504e62d3553b2f089b64574150aa5117bd3d2e89a8c1ed59bb7f70fb83215975ef31976e757abf60a75a1d9f08f5a53d704298fe0cfc955e020442874fe87d5c729c7126abbdcbed355eef6c8f07277bee6d49d56c4ebaf3348486241302dcc50c6ce4c28086f8e1b43f9f65543cf598be440123816765ab6bc93f62bceda80045fbcad8598d4f32d03ee8fa0bbb4eb37628d60b035a3e0c45c0ea8c4abef5a6ddc5625e0560097ef9caab208221062e81cd77ef72162923a1906a40",
+    );
+    let sum = unhex_array(
+        "0a9b880c2c13da05bdeda62ea8f61e5fc2bf0b7aa5cc31eaf512bef7c5073d9e9927084b512e818dbf05eab697ba06610b963b527aa3ec36813b108f2294115f732c878ac28551b5490615b436406773b5bb6a3f002be0e54db0bcebe40cb2e20bd6e9060b42e36b57d88bc95b8b993da2d9d5acd95b73bad0509c2324212bcf7a94a46901932c0750535d00008a34f70a374afd32bc3bb20c22a8864ce0dafe298bda17260b9d1d598a80830400c3fd4e8a8f677630eae5d4aa0a76a434e0ba",
+    );
+    assert_eq!(bls12_g2_add(&a, &b), Some(sum));
+    let mut in_place = a;
+    let p: *mut [u8; 192] = &mut in_place;
+    assert_eq!(unsafe { zkvm_bls12_g2_add(p, &b, p) }, ZKVM_EOK);
+    assert_eq!(in_place, sum);
+}
+
+/// `k G + l G` is `(k + l) G`, for the pairs an addition tells apart: two different points, a
+/// point and itself, two opposite points, and the point at infinity on either side or both. The
+/// multiples come from the multiexponentiation.
+#[test]
+fn bls12_add_agrees_with_the_multiples_of_the_generator() {
+    let scalar = |k: u64| unhex_array::<32>(&format!("{k:064x}"));
+    // r - 2, for -2 G
+    let minus_two = unhex_array("73eda753299d7d483339d80809a1d80553bda402fffe5bfefffffffeffffffff");
+    let g1 = |scalar: [u8; 32]| {
+        let point = unhex_array(
+            "17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1",
+        );
+        let mut multiple = [0xcc; 96];
+        let pair = Bls12G1MsmPair { point, scalar };
+        assert_eq!(
+            unsafe { zkvm_bls12_g1_msm(&pair, 1, &mut multiple) },
+            ZKVM_EOK
+        );
+        multiple
+    };
+    let g2 = |scalar: [u8; 32]| {
+        let point = unhex_array(
+            "024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb813e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b828010606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be",
+        );
+        let mut multiple = [0xcc; 192];
+        let pair = Bls12G2MsmPair { point, scalar };
+        assert_eq!(
+            unsafe { zkvm_bls12_g2_msm(&pair, 1, &mut multiple) },
+            ZKVM_EOK
+        );
+        multiple
+    };
+    assert_eq!(g1(scalar(0)), [0; 96]);
+    assert_eq!(g2(scalar(0)), [0; 192]);
+    for (k, l, sum) in [
+        (scalar(2), scalar(3), scalar(5)),
+        (scalar(2), scalar(2), scalar(4)),
+        (scalar(2), minus_two, scalar(0)),
+        (scalar(2), scalar(0), scalar(2)),
+        (scalar(0), scalar(2), scalar(2)),
+        (scalar(0), scalar(0), scalar(0)),
+    ] {
+        assert_eq!(bls12_g1_add(&g1(k), &g1(l)), Some(g1(sum)));
+        assert_eq!(bls12_g2_add(&g2(k), &g2(l)), Some(g2(sum)));
+    }
+}
+
+/// Addition takes the points of the curve outside the subgroup, which the multiexponentiation
+/// and the pairing refuse.
+#[test]
+fn bls12_add_takes_points_outside_the_subgroup() {
+    use ::bls12_381::{fp::Fp, fp2::Fp2};
+
+    // G1: (0, 2) has order 3, so its double is its opposite, (0, p - 2).
+    let t = unhex_array::<96>(&format!("{:096x}{:096x}", 0, 2));
+    let minus_t = unhex_array::<96>(&format!("{:096x}{}a9", 0, &BLS12_P[..94]));
+    assert!(super::bls12_381::decode_g1(&t, true).is_none());
+    assert_eq!(bls12_g1_add(&t, &t), Some(minus_t));
+    assert_eq!(bls12_g1_add(&t, &minus_t), Some([0; 96]));
+    assert_eq!(bls12_g1_add(&minus_t, &minus_t), Some(t));
+    assert_eq!(bls12_g1_add(&t, &[0; 96]), Some(t));
+
+    // G2: the point of the first small x with a y, and its double by the tangent rule.
+    let small = |c0: u8, c1: u8| {
+        let fp = |value: u8| Fp::from_bytes(&unhex_array(&format!("{value:096x}"))).unwrap();
+        Fp2 {
+            c0: fp(c0),
+            c1: fp(c1),
+        }
+    };
+    let encode = |x: Fp2, y: Fp2| -> [u8; 192] {
+        [x.c0, x.c1, y.c0, y.c1]
+            .map(|f| f.to_bytes())
+            .concat()
+            .try_into()
+            .unwrap()
+    };
+    let (x, y) = (1..)
+        .find_map(|i| {
+            let x = small(i, 0);
+            // y^2 = x^3 + 4 (1 + u)
+            let y = Option::<Fp2>::from((x.square() * x + small(4, 4)).sqrt())?;
+            Some((x, y))
+        })
+        .unwrap();
+    let r = encode(x, y);
+    assert!(super::bls12_381::decode_g2(&r, true).is_none());
+    let slope = (x.square() + x.square() + x.square()) * (y + y).invert().unwrap();
+    let double_x = slope.square() - x - x;
+    let double_y = slope * (x - double_x) - y;
+    assert_eq!(bls12_g2_add(&r, &r), Some(encode(double_x, double_y)));
+    assert_eq!(bls12_g2_add(&r, &encode(x, -y)), Some([0; 192]));
+    assert_eq!(bls12_g2_add(&r, &[0; 192]), Some(r));
+}
+
+/// Addition fails on coordinates that are no point of the curve, or not below the modulus.
+#[test]
+fn bls12_add_fails_on_what_is_not_a_point() {
+    let zero = format!("{:096x}", 0);
+    let (one, two) = (format!("{:096x}", 1), format!("{:096x}", 2));
+    // (0, 2) is a point; (1, 0) is off the curve, and (p, 2) is (0, 2) with x not reduced.
+    let point = unhex_array::<96>(&format!("{zero}{two}"));
+    for bad in [format!("{one}{zero}"), format!("{BLS12_P}{two}")] {
+        let bad = unhex_array::<96>(&bad);
+        assert_eq!(bls12_g1_add(&point, &bad), None);
+        assert_eq!(bls12_g1_add(&bad, &point), None);
+    }
+    // The same in G2, with (1, 0) and with x.c0 = p in the point at infinity's encoding.
+    for bad in [
+        format!("{one}{zero}{zero}{zero}"),
+        format!("{BLS12_P}{zero}{zero}{zero}"),
+    ] {
+        let bad = unhex_array::<192>(&bad);
+        assert_eq!(bls12_g2_add(&[0; 192], &bad), None);
+        assert_eq!(bls12_g2_add(&bad, &[0; 192]), None);
+    }
+}
+
 /// An off-curve point fails before the subgroup check, which would run on it otherwise.
 #[test]
 fn bls12_off_curve_point_with_y_zero_fails() {

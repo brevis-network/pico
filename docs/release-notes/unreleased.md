@@ -13,9 +13,11 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 - **Hints land in new memory.** `HINT_READ` refuses memory that was written before, which a
   block handed out again was. `syscall_hint_read` now lands the hint in new memory of its own and
   copies it to the destination, so that a `read_vec` of an older `pico-patch-libs`, which reads
-  into a block of the global allocator, still works: the patched curve crates (k256, p256,
-  bls12_381, bn) read their hints through one. The new `syscall_hint_read_new` lands a hint
-  directly, in new memory from `sys_alloc_aligned`; `read_vec` and `read_input` now read so.
+  into a block of the global allocator, still works: a patched crate that pins the library from
+  before this change reads its hints through one. The new `syscall_hint_read_new` lands a hint
+  directly, in new memory from `sys_alloc_aligned`; `read_vec` and `read_input` now read so, and
+  with them the patched curve crates this `pico-sdk` links (k256, p256, bls12_381, bn), which pin
+  a `pico-patch-libs` that has it.
   `sys_alloc_aligned` makes its block as large as the allocator makes one for the same request,
   so that the allocator can take it back, and at least 8-aligned. Every hint so takes new memory,
   as before.
@@ -24,8 +26,10 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   patched crate say, on an older `pico-sdk` fails to link.
 - `read_vec` and `pico_sdk::io::read` now need `SimpleAlloc` as the global allocator, or std's,
   which frees nothing: their buffer comes from `sys_alloc_aligned`, and another allocator would be
-  handed a block it did not make. A guest on std's allocator gets its blocks in `SimpleAlloc`'s
-  sizes, up to a quarter larger between 1 KiB and 1 MiB.
+  handed a block it did not make. The same holds for what reads its hints with `read_vec`: the
+  patched curve crates `pico-sdk` links, and the `zkvm_*` accelerators built on them. A guest on
+  std's allocator gets its blocks in `SimpleAlloc`'s sizes, up to a quarter larger between 1 KiB
+  and 1 MiB.
 - **The static library registers the same allocator** for its own Rust code: memory the
   accelerators free in a C guest is used again too.
 - A guest rebuilt with this SDK has a new ELF, and so a new program key.
@@ -49,10 +53,34 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   crates. Every guest's ELF and program vk change; rerun `cargo pico install`.
 - `cargo pico build` warns when the installed `pico` toolchain is not the one `cargo pico install`
   installs, and builds `std` from source when `--rustflags` turn `unaligned-scalar-mem` off.
+- The patched curve crates `pico-sdk` links are pinned on the branches named after this release:
+  `bls12_381` and `substrate-bn` on `pico-v3.2.1`, `k256` on `k256-pico-v3.2.1`, `p256` on
+  `p256-pico-v3.2.1`. `perf/bench_apps` pins `kzg-rs` on `pico-v3.2.1-0.2.8`, where it takes the
+  same `bls12_381`. The four crates take `pico-patch-libs` from a commit of dev, no longer from the
+  `rv64` branch. Their `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its
+  own `[patch]` table needs this `pico-sdk`; and `bls12_381` and `substrate-bn` ask the `Fp2`
+  hooks above, so a guest that inverts or takes a square root in `Fp2` needs a prover that has
+  them. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
+  [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
 
 ## Performance
 
+The instruction counts below are of the reth stateless guest on the public zkEVM benchmark
+fixtures at 30M gas.
+
 - The double-scalar multiplication of `pico-patch-libs`, which ECDSA recovery and verification on
   secp256k1 and secp256r1 run, keeps one accumulator and reads both scalars four bits at a time:
-  at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. It reaches
-  a guest once the patched curve crates pin a commit that has it.
+  at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
+  `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
+  about half the curve precompile calls, `p256verify` about 6% fewer instructions.
+- `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
+  call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
+  fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
+  unconstrained block, whose instructions are not counted but which the emulator executes:
+  `bls12_g2add` spent about nine tenths of its execution time on it.
+- `bls12_381` and `substrate-bn` take their `Fp2` inverses and square roots, and the scalar and
+  base-field ones they still computed themselves, from the host's hooks instead of software inside
+  an unconstrained block. `bls12_fp_to_g2` spent about a fifth of its execution time on an `Fp2`
+  inversion for every point.
+- `substrate-bn` adds, subtracts and negates in `Fq2` with one precompile call instead of two
+  base-field calls. `ec_pairing_2_pair` retires about 15% fewer instructions.
