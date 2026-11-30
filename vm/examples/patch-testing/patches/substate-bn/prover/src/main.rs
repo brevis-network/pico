@@ -10,6 +10,9 @@ fn main() {
     // the inverse of 3 + 5u, the root of (3 + 5u)^2 that Algorithm 9 of eprint 2012/685 gives,
     // which is -(3 + 5u), and two zero bytes, as 2 + u and 1 + 3u are not squares. These are from
     // integer arithmetic on the host, apart from any curve library.
+    //
+    // Then one byte for each point the guest asks `AffineG2::new` about: three of G2, six of
+    // the curve outside it, one off the curve.
     let commits = common::hex(concat!(
         "1989717cd787a8aa374bb14212b72fa85e3b2667bc66f4f928b3e213b6f63e1d",
         "0bb5351414f358380b50fecf6731a6f908981d75a140cc01d6c157b425efed90",
@@ -24,6 +27,9 @@ fn main() {
         "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd42",
         "00",
         "00",
+        "000000",
+        "010101010101",
+        "02",
     ));
     run_proof!(
         [
