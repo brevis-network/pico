@@ -150,6 +150,8 @@
 //! `cargo pico prove --evm` takes them the rest of the way with gnark, and `contracts/` holds the
 //! verifier.
 
+#[cfg(feature = "aot")]
+mod aot_library;
 mod artifact;
 mod binding;
 mod committed;
@@ -157,6 +159,8 @@ mod cost;
 mod error;
 #[cfg(feature = "multi-field-transcript")]
 mod evm;
+#[cfg(any(feature = "pure-build", feature = "aot-build"))]
+mod library_build;
 mod phase;
 mod proof;
 mod prover;
@@ -164,6 +168,10 @@ mod pure;
 mod stdin;
 mod types;
 
+#[cfg(feature = "aot")]
+pub use aot_library::AotLibrary;
+#[cfg(feature = "aot-build")]
+pub use aot_library::{build_aot_library, AotBuildOptions};
 pub use artifact::{ProofArtifact, FORMAT_VERSION};
 pub use committed::CommittedValues;
 pub use cost::{ChipCost, CostComponent, CostEstimate};

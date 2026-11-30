@@ -118,6 +118,15 @@ pub enum ProveError {
     #[error("pure-mode AOT build: {0}")]
     PureAotBuild(String),
 
+    /// A prove-time AOT library would not load, or was built for another host
+    /// (`AotLibrary::load`).
+    #[error("AOT library: {0}")]
+    AotLibraryLoad(String),
+
+    /// A prove-time AOT library would not build (`build_aot_library`).
+    #[error("AOT library build: {0}")]
+    AotLibraryBuild(String),
+
     /// An element of [`crate::Stdin`] could not be serialized, so the guest would not read what
     /// the caller wrote. Recorded where it happened and reported here, because the setter that
     /// produced it chains and has no error to return.

@@ -20,7 +20,7 @@ pico-verifier = { workspace = true, features = ["codec"] }
 pico-aot-runtime = { path = "../../aot-runtime", default-features = false }
 # The interface of pure-mode AOT programs, and the loader for those built as dynamic libraries.
 pico-aot-pure.workspace = true
-libloading = "0.8"
+libloading.workspace = true
 # Generates and builds pure-mode libraries, for `pure-build`.
 pico-aot-codegen = { workspace = true, optional = true }
 # The multi-card GPU pipeline, for `cuda`.
@@ -44,12 +44,16 @@ default = ["multi-field-transcript"]
 # `build_pure_library`: generates a guest's pure-mode AOT code and builds it into a dynamic library
 # with cargo, for a host that only receives the ELF at run time.
 pure-build = ["dep:pico-aot-codegen"]
+# `build_aot_library`: generates a guest's prove-time AOT code and builds it into a dynamic library
+# with cargo, for `AotLibrary::load` and `ProverBuilder::aot_library`.
+aot-build = ["aot", "dep:pico-aot-codegen"]
 # Forwards to `pico-vm`'s. On by default, so every build reaches the on-chain proof. Off
 # (`default-features = false`) builds without the embed and wrap machines: `Phase::Embed` and
 # `Phase::Wrap` are then named but unimplemented, and return `ProveError::FeatureMissing`.
 multi-field-transcript = ["pico-vm/multi-field-transcript"]
-# Emulates through the snapshot pipeline with a guest's AOT-compiled code: `ProverBuilder::aot`.
-aot = ["pico-vm/aot-emulator"]
+# Emulates through the snapshot pipeline with a guest's AOT-compiled code, linked in
+# (`ProverBuilder::aot`) or loaded at run time (`ProverBuilder::aot_library`).
+aot = ["pico-vm/aot-emulator", "pico-aot-runtime/loader"]
 # Build-time speed-ups of the emulator, forwarded from `pico-vm`; none changes a proof. The GPU
 # benchmark builds with all three. `bigint-rug` runs the curve precompiles' big-integer arithmetic
 # on GMP, which bounds emulating a block heavy in them; `tcmalloc` makes it the global allocator;
