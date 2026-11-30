@@ -71,7 +71,7 @@ fixtures at 30M gas.
 - The double-scalar multiplication of `pico-patch-libs`, which ECDSA recovery and verification on
   secp256k1 and secp256r1 run, keeps one accumulator and reads both scalars four bits at a time:
   at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
-  `p256` pin a commit that has it: `ecrecover` retires about 17% fewer instructions and makes
+  `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
   about half the curve precompile calls, `p256verify` about 6% fewer instructions.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
@@ -80,7 +80,7 @@ fixtures at 30M gas.
   `bls12_g2add` spent about nine tenths of its execution time on it.
 - `bls12_381` and `substrate-bn` take their `Fp2` inverses and square roots, and the scalar and
   base-field ones they still computed themselves, from the host's hooks instead of software inside
-  an unconstrained block. `bls12_fp_to_g2` spent about a quarter of its execution time on an `Fp2`
+  an unconstrained block. `bls12_fp_to_g2` spent about a fifth of its execution time on an `Fp2`
   inversion for every point.
 - `substrate-bn` adds, subtracts and negates in `Fq2` with one precompile call instead of two
   base-field calls. `ec_pairing_2_pair` retires about 15% fewer instructions.
