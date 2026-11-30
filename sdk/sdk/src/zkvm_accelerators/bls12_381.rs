@@ -1,7 +1,7 @@
-//! BLS12-381 (EIP-2537) through Pico's patched `bls12_381`, whose field arithmetic reaches the
-//! field syscalls. Encoding as EIP-2537 without its 16 bytes of zero padding: 48-byte big-endian
-//! field elements, `Fp2` as `c0 || c1`, all zeros for the point at infinity. Addition takes any
-//! point on the curve; MSM and the pairing also require the subgroup.
+//! BLS12-381 (EIP-2537) through Pico's patched `bls12_381`, whose curve and field arithmetic
+//! reach the curve and field syscalls. Encoding as EIP-2537 without its 16 bytes of zero padding:
+//! 48-byte big-endian field elements, `Fp2` as `c0 || c1`, all zeros for the point at infinity.
+//! Addition takes any point on the curve; MSM and the pairing also require the subgroup.
 
 use alloc::vec::Vec;
 
@@ -33,7 +33,7 @@ pub unsafe extern "C" fn zkvm_bls12_g1_add(
     let (Some(a), Some(b)) = (decode_g1(&p1, false), decode_g1(&p2, false)) else {
         return ZKVM_EFAIL;
     };
-    result.write(encode_g1(G1Projective::from(a) + G1Projective::from(b)));
+    result.write(encode_g1(a.add_affine(&b)));
     ZKVM_EOK
 }
 
@@ -64,9 +64,9 @@ pub unsafe extern "C" fn zkvm_bls12_g1_msm(
         points.push(G1Projective::from(p));
         scalars.push(scalar(&pair.scalar));
     }
-    result.write(encode_g1(G1Projective::msm_variable_base(
-        &points, &scalars,
-    )));
+    result.write(encode_g1(
+        G1Projective::msm_variable_base(&points, &scalars).into(),
+    ));
     ZKVM_EOK
 }
 
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn zkvm_bls12_g2_add(
     let (Some(a), Some(b)) = (decode_g2(&p1, false), decode_g2(&p2, false)) else {
         return ZKVM_EFAIL;
     };
-    result.write(encode_g2(G2Projective::from(a) + G2Projective::from(b)));
+    result.write(encode_g2(a.add_affine(&b)));
     ZKVM_EOK
 }
 
@@ -119,9 +119,9 @@ pub unsafe extern "C" fn zkvm_bls12_g2_msm(
         points.push(p);
         scalars.push(scalar(&pair.scalar));
     }
-    result.write(encode_g2(G2Projective::msm_variable_base(
-        &points, &scalars,
-    )));
+    result.write(encode_g2(
+        G2Projective::msm_variable_base(&points, &scalars).into(),
+    ));
     ZKVM_EOK
 }
 
@@ -174,7 +174,9 @@ pub unsafe extern "C" fn zkvm_bls12_map_fp_to_g1(
     let Some(u) = fp(&field_element) else {
         return ZKVM_EFAIL;
     };
-    result.write(encode_g1(G1Projective::map_to_curve(&u).clear_cofactor()));
+    result.write(encode_g1(
+        G1Projective::map_to_curve(&u).clear_cofactor().into(),
+    ));
     ZKVM_EOK
 }
 
@@ -198,7 +200,7 @@ pub unsafe extern "C" fn zkvm_bls12_map_fp2_to_g2(
     result.write(if bool::from(u.is_zero()) {
         MAP_FP2_TO_G2_ZERO
     } else {
-        encode_g2(G2Projective::map_to_curve(&u).clear_cofactor())
+        encode_g2(G2Projective::map_to_curve(&u).clear_cofactor().into())
     });
     ZKVM_EOK
 }
@@ -244,8 +246,8 @@ pub(super) fn decode_g1(bytes: &[u8; 96], subgroup: bool) -> Option<G1Affine> {
     fp(&bytes[..48])?;
     fp(&bytes[48..])?;
     let p = Option::<G1Affine>::from(G1Affine::from_uncompressed_unchecked(bytes))?;
-    // Only a point on the curve reaches the subgroup check: inside the zkVM that check runs on
-    // the curve syscalls, which an off-curve point (y = 0, say) would make unprovable.
+    // Only a point on the curve goes further: inside the zkVM the addition and the subgroup check
+    // run on the curve syscalls, which an off-curve point (y = 0, say) would make unprovable.
     let valid = bool::from(p.is_on_curve()) && (!subgroup || bool::from(p.is_torsion_free()));
     valid.then_some(p)
 }
@@ -275,8 +277,7 @@ fn zcash_g2(x: Fp2, y: Fp2) -> [u8; 192] {
     bytes
 }
 
-fn encode_g1(p: G1Projective) -> [u8; 96] {
-    let p = G1Affine::from(p);
+fn encode_g1(p: G1Affine) -> [u8; 96] {
     if bool::from(p.is_identity()) {
         return [0; 96];
     }
@@ -284,8 +285,7 @@ fn encode_g1(p: G1Projective) -> [u8; 96] {
     p.to_uncompressed()
 }
 
-fn encode_g2(p: G2Projective) -> [u8; 192] {
-    let p = G2Affine::from(p);
+fn encode_g2(p: G2Affine) -> [u8; 192] {
     if bool::from(p.is_identity()) {
         return [0; 192];
     }
