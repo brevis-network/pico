@@ -169,4 +169,47 @@ pub fn main() {
 
         assert_eq!(product, Gt::one());
     }
+
+    // Inverses and square roots. The guest takes each from a hint and only checks it, and which
+    // of two roots it gets is the host's choice, so the values are committed.
+    {
+        let commit_fq = |x: Fq| {
+            let mut bytes = [0u8; 32];
+            x.to_big_endian(&mut bytes).expect("Serialization failed");
+            commit_bytes(&bytes);
+        };
+        let commit_fq2 = |x: Fq2| {
+            commit_fq(x.real());
+            commit_fq(x.imaginary());
+        };
+        let three = Fq::from_str("3").unwrap();
+        let five = Fq::from_str("5").unwrap();
+
+        commit_fq(three.inverse().unwrap());
+        // 25 is a square, and 3 is not.
+        commit_fq((five * five).sqrt().unwrap());
+        commit_bytes(&[u8::from(three.sqrt().is_some())]);
+        // Nor is 5, which is not the constant a "no root" answer is checked against.
+        commit_bytes(&[u8::from(five.sqrt().is_some())]);
+
+        let mut bytes = [0u8; 32];
+        Fr::from_str("3")
+            .unwrap()
+            .inverse()
+            .unwrap()
+            .into_u256()
+            .to_big_endian(&mut bytes)
+            .expect("Serialization failed");
+        commit_bytes(&bytes);
+
+        let a = Fq2::new(three, five);
+        commit_fq2(Fq2::one() / a);
+        // (3 + 5u)^2 is a square, and 2 + u is not.
+        commit_fq2((a * a).sqrt().unwrap());
+        let non_square = Fq2::new(Fq::from_str("2").unwrap(), Fq::one());
+        commit_bytes(&[u8::from(non_square.sqrt().is_some())]);
+        // Nor is 1 + 3u, which is not that constant either.
+        let non_square = Fq2::new(Fq::one(), three);
+        commit_bytes(&[u8::from(non_square.sqrt().is_some())]);
+    }
 }
