@@ -3694,6 +3694,7 @@ dependencies = [
  "halo2curves",
  "hashbrown 0.14.5",
  "hybrid-array 0.2.3",
+ "libloading",
  "log",
  "num",
  "p256 0.13.2 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -3703,6 +3704,7 @@ dependencies = [
  "pico-aot-pure",
  "pico-vm",
  "tiny-keccak",
+ "tracing",
  "typenum",
 ]
 

@@ -3128,6 +3128,7 @@ dependencies = [
  "pico-aot-pure",
  "pico-vm",
  "tiny-keccak 2.0.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "tracing",
  "typenum",
 ]
 

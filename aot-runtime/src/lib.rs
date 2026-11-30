@@ -49,6 +49,7 @@
 mod dispatch;
 pub mod emulator;
 pub mod interpreter;
+pub mod library;
 pub mod precompiles;
 mod program;
 pub mod pure;

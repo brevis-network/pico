@@ -16,11 +16,14 @@ hashbrown = { workspace = true }
 pico-aot-pure.workspace = true
 p3-koala-bear = { workspace = true }
 log = { workspace = true }
+tracing.workspace = true
 tiny-keccak.workspace = true
 p3-field.workspace = true
 p3-symmetric.workspace = true
 typenum.workspace = true
 hybrid-array.workspace = true
+# `library::load`, with `loader`.
+libloading = { workspace = true, optional = true }
 num.workspace = true
 p256.workspace = true
 halo2curves.workspace = true
@@ -33,6 +36,8 @@ ark-bls12-381 = "0.5"
 
 
 [features]
+# `library::load`: loads a runtime-built AOT library.
+loader = ["dep:libloading"]
 bigint-rug = ["pico-vm/bigint-rug"]
 mmap-memory = ["pico-vm/mmap-memory"]
 # A checking build, for gates and never for timing: every step a recording block writes directly is
@@ -40,3 +45,12 @@ mmap-memory = ["pico-vm/mmap-memory"]
 # or an instruction constant is not the program's at its pc. Both see the same values, so a value
 # wrong yet consistent across the step passes; only comparing with the interpreter catches that.
 recorder-check = ["pico-vm/test-utils"]
+# `pico-vm`'s `test-utils` alone, for a runtime-built AOT library whose host has it without
+# `recorder-check`: it changes the sink's layout.
+vm-test-utils = ["pico-vm/test-utils"]
+# Pass-throughs to `pico-vm`, for a runtime-built AOT library that shares its host's features
+# (`library::library_features`).
+stage-ledger = ["pico-vm/stage-ledger"]
+multi-field-transcript = ["pico-vm/multi-field-transcript"]
+two-round-chunks = ["pico-vm/two-round-chunks"]
+soundness-bchks25-optimized = ["pico-vm/soundness-bchks25-optimized"]
