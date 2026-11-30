@@ -51,8 +51,19 @@ pub unsafe extern "C" fn zkvm_kzg_point_eval(
 /// `e(C - [y]G1, -G2) * e(π, [τ - z]G2) == 1`.
 fn verify(commitment: G1Affine, z: Scalar, y: Scalar, proof: G1Affine) -> bool {
     let tau_g2 = G2Affine::from_compressed(&TAU_G2).unwrap();
-    let x_minus_z = G2Affine::from(G2Projective::from(tau_g2) - G2Projective::generator() * z);
-    let p_minus_y = G1Affine::from(G1Projective::from(commitment) - G1Projective::generator() * y);
+    // Each side as one variable-time multiscalar multiplication: in the zkVM it runs on the curve
+    // precompiles, where a constant-time `generator() * z` takes a double and an add per bit, both
+    // in projective coordinates on the field precompiles. The inputs are public, and every point
+    // is in the subgroup, as the endomorphism split needs: the setup point and the generators, and
+    // a commitment that `from_compressed` checked.
+    let x_minus_z = G2Affine::from(G2Projective::msm_variable_base(
+        &[tau_g2, G2Affine::generator()],
+        &[Scalar::one(), -z],
+    ));
+    let p_minus_y = G1Affine::from(G1Projective::msm_variable_base(
+        &[G1Projective::from(commitment), G1Projective::generator()],
+        &[Scalar::one(), -y],
+    ));
     let terms = [
         (&p_minus_y, &G2Prepared::from(-G2Affine::generator())),
         (&proof, &G2Prepared::from(x_minus_z)),
