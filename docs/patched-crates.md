@@ -1,10 +1,10 @@
 # Patched crates: what pins what, and how a pin moves
 
 A guest reaches Pico's precompiles through patched versions of the crates it already uses
-(`bls12_381`, `substrate-bn`, `k256`, `p256`, `curve25519-dalek`, the hashes and others). Each
-lives in a repository of its own under `brevis-network`, and pins tie those repositories to this
-one in both directions. This page says what the pins are, what has to agree across them, and the
-steps and checks for moving one.
+(`bls12_381`, `substrate-bn`, `k256`, `p256`, `curve25519-dalek`, the hashes and others). They
+live in repositories under `brevis-network`, and pins tie those repositories to this one in both
+directions. This page says what the pins are, what has to agree across them, and the steps and
+checks for moving one.
 
 ## What pins what
 
@@ -13,21 +13,24 @@ steps and checks for moving one.
 | a patched crate that uses `pico-patch-libs` | `pico-patch-libs` | a commit of this repository's dev branch (`rev`) | the crate's `Cargo.toml`, and its `Cargo.lock` where it commits one |
 | this repository | each patched crate | a commit (`rev`) | `sdk/sdk/Cargo.toml` for the crates `pico-sdk` links; `perf/bench_apps/Cargo.toml`; each guest's `Cargo.toml` under `vm/examples/patch-testing/patches/`; and the three lockfiles, `Cargo.lock`, `perf/bench_apps/Cargo.lock` and `vm/examples/patch-testing/Cargo.lock` |
 | `kzg-rs` | `bls12_381` | a commit (`rev`), in its dependencies and its build dependencies | `kzg-rs`'s `Cargo.toml` and `Cargo.lock` |
+| `k256` | the patched `ecdsa`, in the `signatures` repository | a branch, `patch-v1.1.0-rv64`: the commit is the one in the guest's lockfile | `k256`'s `Cargo.toml` |
 | a guest outside this repository | `pico-sdk`, and through it the crates the SDK links | its own lockfile | the guest's repository. A patched crate the guest uses directly is named in the guest's own `[patch.crates-io]` table, as in `perf/bench_apps/Cargo.toml` |
 
 Not every patched crate uses `pico-patch-libs`: the hash crates make their syscalls themselves. A
 guest's `Cargo.lock` shows which crates depend on the library, and on which copy of it. A crate
-that has not been moved to a pinned commit of dev takes the library from a branch, `rv64` for the
-crates of the RV64 target, and that branch no longer follows dev.
+that has not been moved to a pinned commit of dev takes the library from the `rv64` branch, which
+no longer follows dev, or names no branch and so takes the default one, at the commit the guest's
+lockfile holds.
 
 One thing does not go through a pin: the two guest workspaces in this repository,
 `vm/examples/patch-testing` and `perf/bench_apps`, patch `pico-patch-libs` to the copy in the tree.
 Their guests always run the library as it is here, so they do not show whether a patched crate
 still builds against the commit it pinned.
 
-`kzg-rs` is a patched crate that depends on another one. When `bls12_381` moves, `kzg-rs` moves
-its pin of it, and this repository then moves its pin of `kzg-rs` beside its pin of `bls12_381`.
-Otherwise a guest that uses both links two different `bls12_381`.
+Two patched crates depend on another one. `kzg-rs` pins `bls12_381`: when `bls12_381` moves,
+`kzg-rs` moves its pin of it, and this repository then moves its pin of `kzg-rs` beside its pin of
+`bls12_381`. Otherwise a guest that uses both links two different `bls12_381`. `k256` takes its
+`ecdsa` from a branch, so that one follows the guest's lockfile.
 
 A guest outside those two workspaces therefore links several copies of `pico-patch-libs`: the one
 `pico-sdk` depends on, and one for each commit the patched crates pin.
@@ -38,10 +41,16 @@ A guest outside those two workspaces therefore links several copies of `pico-pat
    warning on the host and then fails when it reads the answer. So a patched crate that starts to
    use a new hook needs a prover that has it.
 2. **A patched crate's `pico-patch-libs` and the guest's `pico-sdk`.** The library declares
-   syscalls that `pico-sdk` defines. A copy that calls one the guest's SDK does not define fails to
-   link.
-3. **The copies of `pico-patch-libs` in one guest.** They share the syscall numbers and layouts
-   and the hook fds in `sdk/patch-libs/src/io.rs`, and must not differ in them.
+   syscalls that `pico-sdk` defines, and calls them as that SDK expects. A copy that calls one the
+   guest's SDK does not define fails to link, so the SDK has to be at least as new as every copy.
+   From the commit where `read_vec` calls `syscall_hint_read_new`, a crate that pins the library
+   needs a `pico-sdk` that has it, and a global allocator that takes back a block from
+   `sys_alloc_aligned`: `SimpleAlloc`, which `entrypoint!` registers, or std's
+   ([Heap](guest-runtime.md#heap)). The other way round holds by design: `pico-sdk` keeps serving
+   the calls of older copies.
+3. **The copies of `pico-patch-libs` in one guest.** They share the declarations of the syscalls,
+   by name and argument layout, and the hook fds in `sdk/patch-libs/src/io.rs`, and must not
+   differ in the ones the guest's crates use.
 
 ## When a pin moves
 
@@ -85,6 +94,9 @@ finished when its pull request is merged, since the next one pins the merged com
 1. In the crate's repository: move the rev and refresh the lockfile.
 2. Here: move the pin of the crate.
 
+Following the library can raise the `pico-sdk` a guest needs with no other change in the crate:
+see the second point of "What has to agree".
+
 ### A crate still on the `rv64` branch moves to a pinned commit of dev
 
 1. Compare what the crate uses between `rv64` and dev: the syscall declarations, the functions of
@@ -127,7 +139,9 @@ digests: `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test serial
   that it does not have to move again for a change already there.
 - **One commit for all crates** where that is possible: every distinct pinned commit is one more
   copy of the library in a guest.
-- **This repository pins a patched crate by `rev`**, never by branch.
+- **A new pin of a patched crate here is by `rev`**, not by branch: with a branch, the commit is
+  whatever the lockfile holds. Two older pins by branch are left, `crypto-bigint` in the
+  coprocessor guest and `sha2` in `examples/aggregator`.
 - **Branch names in the patched crates' repositories.** A branch is named after the Pico release
   its crate needs at least, prover and SDK: `pico-vX.Y.Z`. A change that needs a newer Pico opens
   the next branch; one that does not goes onto the current branch. `elliptic-curves` holds `k256`

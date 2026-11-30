@@ -185,16 +185,20 @@ lands in, and fails the run (`InvalidHintRead`) if that memory was written befor
 block was. So `syscall_hint_read` lands the hint in new memory of its own, from
 `sys_alloc_aligned`, copies it to the destination it was given and frees the landing block: it
 takes any destination, as a `read_vec` of an older `pico-patch-libs` needs, which reads into a
-block of the global allocator (the patched curve crates read their hints through one).
+block of the global allocator (a patched crate that pins the library from before
+`syscall_hint_read_new` reads its hints through one; the curve crates `pico-sdk` links do not).
 `syscall_hint_read_new` lands a hint where it is told, which must be new memory from
 `sys_alloc_aligned`; `read_vec` and `read_input` read so, without the copy. A block from
 `sys_alloc_aligned` is as large as the allocator makes one for the same request, so `read_vec`'s
 vector, once dropped, goes on a list like any other block. That needs `SimpleAlloc` as the global
 allocator, or std's, which frees nothing: a guest that registers another must not use `read_vec`
-or `pico_sdk::io::read`, whose dropped buffer would hand that allocator a block it did not make.
+or `pico_sdk::io::read`, whose dropped buffer would hand that allocator a block it did not make,
+nor what reads its hints with `read_vec`: the patched curve crates `pico-sdk` links, and the
+`zkvm_*` accelerators built on them.
 
 Every hint takes new memory, so all the hints a guest reads must fit in the heap together, though
-a hint's block, once freed, can serve any other request. With a global allocator other than
+a hint's block, once freed, can serve any request that is not another hint. An empty hint takes
+none. With a global allocator other than
 `SimpleAlloc`, std's included, nothing takes a block back from the lists, so the landing blocks of
 `syscall_hint_read` are not used again.
 
