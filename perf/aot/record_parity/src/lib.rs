@@ -85,23 +85,38 @@ fn workers() -> NonZeroUsize {
 /// Compiled blocks the current AOT run has entered.
 static DISPATCHES: AtomicU64 = AtomicU64::new(0);
 
+/// The generated program this run measures: the one in the runtime-built library `PICO_AOT_LIBRARY`
+/// names, when set, else the one generated into `aot-generated/`.
+fn generated() -> &'static AotProgram {
+    static GENERATED: std::sync::OnceLock<&'static AotProgram> = std::sync::OnceLock::new();
+    GENERATED.get_or_init(|| match std::env::var_os("PICO_AOT_LIBRARY") {
+        // SAFETY: the variable names a library Pico's library build made, for this harness.
+        Some(path) => unsafe { pico_aot_runtime::library::load(std::path::Path::new(&path)) }
+            .unwrap_or_else(|e| panic!("PICO_AOT_LIBRARY: {e}")),
+        None => &pico_aot_dispatch::AOT,
+    })
+}
+
 /// The generated program, registered in its place: the same digest, stamp and code, reporting
 /// after every batch how many compiled blocks its run has entered, and its recording entry point,
 /// which only replay workers run; without one, the pipeline refuses AOT workers.
-static COUNTED: AotProgram = {
-    let counted = AotProgram::stamped(
-        pico_aot_dispatch::AOT.elf_sha256(),
-        pico_aot_dispatch::AOT.codegen_stamp(),
-        run_counted,
-    );
-    match pico_aot_dispatch::AOT.record_entry() {
-        Some(run_record) => counted.with_recorder(run_record),
-        None => counted,
-    }
-};
+fn counted() -> &'static AotProgram {
+    static COUNTED: std::sync::OnceLock<AotProgram> = std::sync::OnceLock::new();
+    COUNTED.get_or_init(|| {
+        let counted = AotProgram::stamped(
+            generated().elf_sha256(),
+            generated().codegen_stamp(),
+            run_counted,
+        );
+        match generated().record_entry() {
+            Some(run_record) => counted.with_recorder(run_record),
+            None => counted,
+        }
+    })
+}
 
 fn run_counted(emu: &mut AotEmulatorCore) -> Result<(), String> {
-    let result = emitting::run_emitting(emu, |emu| pico_aot_dispatch::AOT.run(emu));
+    let result = emitting::run_emitting(emu, |emu| generated().run(emu));
     DISPATCHES.store(emu.compiled_block_dispatches(), Ordering::Relaxed);
     result
 }
@@ -123,7 +138,7 @@ pub fn check_generated_guest() {
             "off"
         }
     );
-    let generated = &pico_aot_dispatch::AOT;
+    let generated = generated();
     assert!(
         !generated.is_stub(),
         "aot-generated/ holds the bootstrap stub, which has no compiled code; \
@@ -143,7 +158,7 @@ pub fn check_generated_guest() {
     check_replay_engine();
     // Before any pipeline run: the ledger reads its path once.
     let ledger = replay::Ledger::start();
-    if let Err(err) = pico_aot_runtime::register(&COUNTED) {
+    if let Err(err) = pico_aot_runtime::register(counted()) {
         panic!("register the generated program: {err}");
     }
 
