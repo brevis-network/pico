@@ -793,7 +793,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=7cc32a581a69b044e2d02ae8b7c71937ba552837#7cc32a581a69b044e2d02ae8b7c71937ba552837"
+source = "git+https://github.com/brevis-network/bls12_381?rev=d056f79e442eff43bcc652ca05692511efdc7fe3#d056f79e442eff43bcc652ca05692511efdc7fe3"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -2261,7 +2261,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=d0c56392e728fd0df321820fb0cb495272d38673#d0c56392e728fd0df321820fb0cb495272d38673"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18#73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
@@ -2557,7 +2557,7 @@ dependencies = [
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
@@ -3073,7 +3073,7 @@ name = "patch-test-substate-bn"
 version = "1.0.0"
 dependencies = [
  "pico-sdk",
- "substrate-bn 0.6.0 (git+https://github.com/brevis-network/bn.git?rev=1ab1d69cac23bc2b55d29b22ffcea51ff8f72391)",
+ "substrate-bn",
 ]
 
 [[package]]
@@ -3230,7 +3230,7 @@ dependencies = [
  "k256 0.13.4",
  "keccak",
  "lazy_static",
- "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4)",
+ "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901)",
  "p3-field",
  "p3-koala-bear",
  "p3-symmetric",
@@ -3240,7 +3240,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
- "substrate-bn 0.6.0 (git+https://github.com/brevis-network/bn?rev=1455d63953ba9f7231043c57c7077cee6a10dc89)",
+ "substrate-bn",
  "tracing",
  "tracing-forest",
  "tracing-subscriber",
@@ -3396,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
 dependencies = [
  "elliptic-curve",
 ]
@@ -4235,23 +4235,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=1455d63953ba9f7231043c57c7077cee6a10dc89#1455d63953ba9f7231043c57c7077cee6a10dc89"
-dependencies = [
- "bytemuck",
- "byteorder",
- "cfg-if",
- "crunchy",
- "lazy_static",
- "num-bigint",
- "pico-patch-libs",
- "rand 0.8.5",
- "rustc-hex",
-]
-
-[[package]]
-name = "substrate-bn"
-version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn.git?rev=1ab1d69cac23bc2b55d29b22ffcea51ff8f72391#1ab1d69cac23bc2b55d29b22ffcea51ff8f72391"
+source = "git+https://github.com/brevis-network/bn?rev=42d3279f7bd1a519b9ac65310dbdf1f178e45104#42d3279f7bd1a519b9ac65310dbdf1f178e45104"
 dependencies = [
  "bytemuck",
  "byteorder",
