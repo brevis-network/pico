@@ -104,6 +104,13 @@ jobs:
           # Guests run it on the curve precompiles. Here it runs against a group's own arithmetic,
           # with point types that refuse what the precompiles cannot prove.
           cargo test --release -p pico-patch-libs --lib
+      - name: Unit tests of pico-sdk
+        run: |
+          # What the `zkvm_*` functions accept, refuse and return, on the host's path through the
+          # patched curve crates; the heap allocator; Poseidon2. No other job runs them.
+          set -o pipefail
+          cargo test --release -p pico-sdk --lib | tee sdk-tests.log
+          grep -qE "test result: ok\. [1-9][0-9]* passed" sdk-tests.log
       - name: Execution sink pins
         run: |
           # The unconstrained rollback, the boundary a cut writes and the guards on swapping a
