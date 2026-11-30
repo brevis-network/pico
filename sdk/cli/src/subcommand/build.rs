@@ -39,7 +39,7 @@ pub struct BuildArgs {
         action,
         help = "Space separated extra flags to invoke `rustc` with; may be repeated. \
                 --rustflags=\"-C target-feature=-unaligned-scalar-mem\" turns off the misaligned \
-                word accesses the guest is built with by default"
+                word accesses the guest is built with by default, and builds `std` from source"
     )]
     pub rustflags: Vec<String>,
 

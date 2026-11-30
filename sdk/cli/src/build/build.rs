@@ -19,8 +19,16 @@ const TARGET_ELF: &str = TARGET_TRIPLE;
 pub fn build_program(args: &BuildArgs, program_dir: Option<PathBuf>) -> Result<PathBuf, Error> {
     // Checked here rather than left to cargo, whose message for a missing toolchain is rustup's
     // and names no fix.
-    if !Rustup::default().installed(RUSTUP_TOOLCHAIN_NAME) {
+    let rustup = Rustup::default();
+    if !rustup.installed(RUSTUP_TOOLCHAIN_NAME) {
         bail!("the `{RUSTUP_TOOLCHAIN_NAME}` toolchain is not installed; run `cargo pico install`");
+    }
+    // A warning, not an error: a toolchain linked by hand is a legitimate choice.
+    if let Some(version) = rustup.unpinned_compiler() {
+        eprintln!(
+            "warning: `rustc +{RUSTUP_TOOLCHAIN_NAME}` is `{version}`, not the compiler \
+             `cargo pico install` installs; run `cargo pico install` to update it"
+        );
     }
     let program_dir = match program_dir {
         Some(dir) => dir,
@@ -152,13 +160,18 @@ pub fn create_cargo_build_command(subcmd: &str, rust_flags: &[&str], std_mem: bo
         "--target",
         TARGET_TRIPLE,
     ];
-    // Which one decides the guest's ELF, and so its program vk.
-    let prebuilt = std_mem && toolchain_has_prebuilt_std();
+    // Which one decides the guest's ELF, and so its program vk. The prebuilt std is compiled with
+    // misaligned accesses, so a guest that turns them off builds its own.
+    let aligned_only = turns_off_misaligned_accesses(rust_flags);
+    let prebuilt = std_mem && !aligned_only && toolchain_has_prebuilt_std();
     if std_mem {
         println!(
             "Guest std: {}",
             if prebuilt {
                 "the toolchain's prebuilt std"
+            } else if aligned_only {
+                "built from source (-Z build-std), since the rustflags turn off \
+                 unaligned-scalar-mem"
             } else {
                 "built from source (-Z build-std)"
             }
@@ -190,15 +203,45 @@ pub fn create_cargo_build_command(subcmd: &str, rust_flags: &[&str], std_mem: bo
         .args(args);
     cmd
 }
+
+/// Whether `rust_flags` turn `unaligned-scalar-mem` off. rustc takes the last setting of a target
+/// feature; the default `+` that `encode_rust_flags` puts first is what `off = false` stands for.
+fn turns_off_misaligned_accesses(rust_flags: &[&str]) -> bool {
+    let mut off = false;
+    let mut after_c = false;
+    for &flag in rust_flags {
+        // `-C x`, `-Cx`, `--codegen x` or `--codegen=x`; rustc reads `_` in `x`'s name as `-`.
+        let option = if after_c {
+            Some(flag)
+        } else {
+            flag.strip_prefix("-C")
+                .filter(|rest| !rest.is_empty())
+                .or_else(|| flag.strip_prefix("--codegen="))
+        };
+        after_c = matches!(flag, "-C" | "--codegen");
+        let features = option
+            .and_then(|option| option.split_once('='))
+            .filter(|(name, _)| name.replace('_', "-") == "target-feature")
+            .map(|(_, list)| list);
+        for feature in features.into_iter().flat_map(|list| list.split(',')) {
+            match feature {
+                "+unaligned-scalar-mem" => off = false,
+                "-unaligned-scalar-mem" => off = true,
+                _ => {}
+            }
+        }
+    }
+    off
+}
+
 /// Returns a string that can be set as the value of CARGO_ENCODED_RUSTFLAGS when compiling guests
 pub(crate) fn encode_rust_flags(rustc_flags: &[&str]) -> String {
     [
         &[
             // Pico proves misaligned loads and stores (Zicclsm), so the compiler may use one word
-            // access where it would otherwise put a value together a byte at a time: the reth
-            // guest of the EF p99 benchmark runs about 19% fewer instructions. Before the caller's
-            // flags, so that `-C target-feature=-unaligned-scalar-mem` among them turns it off.
-            // rustc warns that the feature is unstable; it is LLVM's, and stable there.
+            // access where it would otherwise put a value together a byte at a time. The target
+            // spec carries it from pico-4e34c34; kept for older toolchains, and first so the
+            // caller's `-C target-feature=-unaligned-scalar-mem` turns it off.
             "-C",
             "target-feature=+unaligned-scalar-mem",
         ][..],
@@ -351,6 +394,34 @@ mod tests {
         let turned_off = flags(&["-C", off]);
         let at = |flag: &str| turned_off.iter().position(|f| f == flag).unwrap();
         assert!(at(on) < at(off), "{turned_off:?}");
+    }
+
+    /// Turning misaligned accesses off builds `std` from source; the last setting decides.
+    #[test]
+    fn the_last_setting_of_misaligned_accesses_decides() {
+        let off = turns_off_misaligned_accesses;
+        assert!(!off(&[]));
+        assert!(!off(&["-C", "opt-level=3"]));
+        assert!(off(&["-C", "target-feature=-unaligned-scalar-mem"]));
+        assert!(off(&["-Ctarget-feature=-unaligned-scalar-mem"]));
+        assert!(off(&[
+            "--codegen",
+            "target-feature=+m,-unaligned-scalar-mem"
+        ]));
+        assert!(off(&["--codegen=target-feature=-unaligned-scalar-mem"]));
+        assert!(off(&["-C", "target_feature=-unaligned-scalar-mem"]));
+        assert!(off(&["-Ctarget_feature=-unaligned-scalar-mem"]));
+        assert!(!off(&["-C", "opt-level=-unaligned-scalar-mem"]));
+        assert!(!off(&[
+            "-Ctarget-feature=-unaligned-scalar-mem",
+            "-C",
+            "target-feature=+unaligned-scalar-mem",
+        ]));
+        assert!(off(&[
+            "-Ctarget-feature=+unaligned-scalar-mem,-unaligned-scalar-mem"
+        ]));
+        // A value that only looks like a feature setting, not after `-C`.
+        assert!(!off(&["target-feature=-unaligned-scalar-mem"]));
     }
 
     #[test]

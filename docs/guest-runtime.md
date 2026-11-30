@@ -120,9 +120,10 @@ build` compiles guests with `-C target-feature=+unaligned-scalar-mem`, so the co
 writes a whole word where it would otherwise put the value together a byte at a time: a 32-byte
 hash at an odd offset in RLP, a `U256` swapped on the EVM stack, a small `memcpy` it inlines. The
 reth guest of the EF p99 benchmark runs about 19% fewer instructions with it, and its chunks have
-13–15% fewer cells. rustc warns that the feature is unstable; it is LLVM's. The toolchain's
-prebuilt `std` is not compiled with it, so only the guest's own crates, and the generic code of
-`std` they instantiate, use it.
+13–15% fewer cells. rustc warns that the feature is unstable; it is LLVM's. From toolchain
+`pico-4e34c34` the target spec carries it too, so the prebuilt `std` is compiled with it; the flag
+stays for older toolchains, and `cargo pico build` warns when the installed toolchain is not the
+one `cargo pico install` installs.
 
 Each misaligned access is a row of the `MemoryUnaligned` chip. A CPU chunk proves its accesses at
 the smallest of 2^10, 2^16, 2^17, 2^18 and 2^19 rows that holds them (`MLE_MEMORY_UNALIGNED_LOG_HEIGHTS`),
@@ -131,7 +132,8 @@ the median and 326,000 at most.
 
 To build without it, pass `--rustflags="-C target-feature=-unaligned-scalar-mem"` (with the `=`:
 the value starts with a hyphen): it comes after the default, and the last setting of a feature
-wins. A guest built so makes next to no misaligned
+wins. The prebuilt `std` of that toolchain has it built in, so with it off `cargo pico build`
+builds `std` from source (`-Z build-std`) and says so. A guest built so makes next to no misaligned
 accesses and proves them at 2^10.
 
 ## Memory layout

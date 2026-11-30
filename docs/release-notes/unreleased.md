@@ -42,6 +42,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   proven code. A guest that writes to these fds needs a prover with them: an older prover logs a
   warning for an fd it does not know, and the guest fails when it reads the answer.
 
+## Changed
+
+- Guest toolchain `pico-4e34c34`: the `riscv64im-pico-zkvm-elf` target spec enables
+  `unaligned-scalar-mem`, so the prebuilt `std` uses misaligned word accesses like the guest's own
+  crates. Every guest's ELF and program vk change; rerun `cargo pico install`.
+- `cargo pico build` warns when the installed `pico` toolchain is not the one `cargo pico install`
+  installs, and builds `std` from source when `--rustflags` turn `unaligned-scalar-mem` off.
+
 ## Performance
 
 - The double-scalar multiplication of `pico-patch-libs`, which ECDSA recovery and verification on
