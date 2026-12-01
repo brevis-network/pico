@@ -267,6 +267,10 @@ fn the_entries_agree_with_the_group<P: AffinePoint<8>>(curve: &Curve) {
             let bit_calls = take_calls();
             assert_eq!(from_guest(&sum), expected);
             assert!(calls <= bit_calls && bit_calls <= 407);
+            // The entry that takes bytes builds no table for the generator, whose multiples are
+            // constants: a doubling and thirteen additions fewer for each side it is on.
+            let generators = [&a, &b].iter().filter(|point| ***point == g).count();
+            assert_eq!(bit_calls - calls, 14 * generators);
         }
     }
 }

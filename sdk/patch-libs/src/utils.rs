@@ -1,4 +1,4 @@
-pub trait AffinePoint<const N: usize>: Clone + Sized {
+pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
     /// The generator.
     #[deprecated = "This const will have the `Self` type in the next major version."]
     const GENERATOR: [u64; N];
@@ -99,6 +99,12 @@ pub trait AffinePoint<const N: usize>: Clone + Sized {
         b: Self,
     ) -> Self {
         double_scalar_multiplication(a_bits_le, a, b_bits_le, b)
+    }
+
+    /// The multiples of [`Self::GENERATOR_T`] that the windowed loop adds, `table[i]` being
+    /// `i * G`, for a curve that has them as constants: ECDSA multiplies the generator every time.
+    fn generator_multiples() -> Option<&'static Multiples<Self>> {
+        None
     }
 
     /// Computes `k * a + l * b` for scalars given as big-endian bytes, at most 32 each. This is
@@ -219,10 +225,39 @@ pub(crate) fn double_scalar_multiplication_be<const N: usize, P: AffinePoint<N>>
     l_be: &[u8],
     b: &P,
 ) -> P {
+    let (built_a, built_b);
+    let table_a = match generator_multiples_for(a) {
+        Some(table) => table,
+        None => {
+            built_a = multiples(a);
+            &built_a
+        }
+    };
+    let table_b = match generator_multiples_for(b) {
+        Some(table) => table,
+        None => {
+            built_b = multiples(b);
+            &built_b
+        }
+    };
     windowed_sum(&[
-        (&be_bytes_to_le_digits(k_be), &multiples(a)),
-        (&be_bytes_to_le_digits(l_be), &multiples(b)),
+        (&be_bytes_to_le_digits(k_be), table_a),
+        (&be_bytes_to_le_digits(l_be), table_b),
     ])
+}
+
+/// The constant table of the generator's multiples, when `point` is the generator and the curve
+/// has one.
+fn generator_multiples_for<const N: usize, P: AffinePoint<N>>(
+    point: &P,
+) -> Option<&'static Multiples<P>> {
+    #[allow(deprecated)]
+    let is_generator = !point.is_identity() && *point.limbs_ref() == P::GENERATOR;
+    if is_generator {
+        P::generator_multiples()
+    } else {
+        None
+    }
 }
 
 /// Errors that can occur during scalar multiplication of an [`AffinePoint`].
@@ -315,7 +350,8 @@ pub trait WeierstrassAffinePoint<const N: usize>: AffinePoint<N> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::Cell;
+    use num_bigint::BigUint;
+    use std::{cell::Cell, sync::LazyLock};
 
     thread_local! {
         /// The calls to `add_assign` and `double` that reached the group operation.
@@ -338,7 +374,7 @@ pub(crate) mod tests {
     /// `double` refuse what the curve precompiles cannot prove, the identity as an operand and
     /// an addition of points with the same `x`.
     macro_rules! test_point {
-        ($point:ident, $generator:expr, $add:expr, $double:expr) => {
+        ($point:ident, $generator:expr, $generator_multiples:expr, $add:expr, $double:expr) => {
             #[derive(Copy, Clone, Debug)]
             pub(crate) struct $point(pub(crate) WeierstrassPoint<2>);
 
@@ -366,6 +402,10 @@ pub(crate) mod tests {
 
                 fn new(limbs: [u64; 2]) -> Self {
                     Self(WeierstrassPoint::Affine(limbs))
+                }
+
+                fn generator_multiples() -> Option<&'static Multiples<Self>> {
+                    $generator_multiples
                 }
 
                 fn identity() -> Self {
@@ -414,6 +454,54 @@ pub(crate) mod tests {
         };
     }
 
+    /// The first fifteen multiples of a point of `y^2 = x^3 + a * x + b` over the field of `p`
+    /// elements, in integers: `multiples[i - 1]` is `i` times the point, as eight limbs, `x` then
+    /// `y`. It is what a curve's constant table of its generator's multiples must hold.
+    pub(crate) fn multiples_in_integers(
+        p: &str,
+        a: &str,
+        b: &str,
+        point: [u64; 8],
+    ) -> Vec<[u64; 8]> {
+        let hex = |digits: &str| BigUint::parse_bytes(digits.as_bytes(), 16).unwrap();
+        let (p, a, b) = (hex(p), hex(a), hex(b));
+        let big = |limbs: &[u64]| {
+            BigUint::from_bytes_le(
+                &limbs
+                    .iter()
+                    .flat_map(|l| l.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let limbs = |x: &BigUint, y: &BigUint| -> [u64; 8] {
+            let mut bytes = x.to_bytes_le();
+            bytes.resize(32, 0);
+            bytes.extend(y.to_bytes_le());
+            bytes.resize(64, 0);
+            core::array::from_fn(|i| {
+                u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap())
+            })
+        };
+        let inverse = |x: BigUint| x.modpow(&(&p - 2u8), &p);
+        let (gx, gy) = (big(&point[..4]), big(&point[4..]));
+        assert_eq!(&gy * &gy % &p, (&gx * &gx * &gx + &a * &gx + &b) % &p);
+
+        let mut multiples = vec![(gx.clone(), gy.clone())];
+        for _ in 2..16 {
+            let (x, y) = multiples.last().unwrap();
+            // A tangent for the second multiple, a chord through the generator after it.
+            let slope = if *x == gx {
+                (3u8 * x * x + &a) * inverse(2u8 * y % &p) % &p
+            } else {
+                (&p + y - &gy) * inverse((&p + x - &gx) % &p) % &p
+            };
+            let x3 = (&slope * &slope + &p + &p - x - &gx) % &p;
+            let y3 = (&slope * (&p + x - &x3) + &p - y) % &p;
+            multiples.push((x3, y3));
+        }
+        multiples.iter().map(|(x, y)| limbs(x, y)).collect()
+    }
+
     /// The field of the small curve.
     pub(crate) const P: u64 = 43;
     /// The number of points on the small curve.
@@ -438,7 +526,7 @@ pub(crate) mod tests {
     // A point of `y^2 = x^3 + 7` over the field of 43 elements. The curve has 31 points, a prime,
     // so every point but the identity generates the group and none has `y = 0`. A group this
     // small makes the accumulator meet the identity, a table entry and its opposite all the time.
-    test_point!(SmallCurvePoint, [7, 7], chord, tangent);
+    test_point!(SmallCurvePoint, [7, 7], None, chord, tangent);
 
     /// The order of the large group, a prime.
     pub(crate) const N: u64 = (1 << 62) - 57;
@@ -446,12 +534,23 @@ pub(crate) mod tests {
     // The integer `k` modulo `N` as the "point" `(min(k, N - k), k)`, so that, as on a curve,
     // two points have the same `x` exactly when they are equal or opposite. In a group this
     // large the accumulator meets no special case by accident, and the operations can be counted.
+    // Its generator is the integer 1, and it has the table of the generator's multiples as a
+    // curve with one has it: not built with the group operation, so not counted.
     test_point!(
         LargeGroupPoint,
         [1, 1],
+        Some(&LARGE_GROUP_GENERATOR_MULTIPLES),
         |[_, k1]: [u64; 2], [_, k2]: [u64; 2]| large_group_point((k1 + k2) % N),
         |[_, k]: [u64; 2]| large_group_point(2 * k % N)
     );
+
+    static LARGE_GROUP_GENERATOR_MULTIPLES: LazyLock<Multiples<LargeGroupPoint>> =
+        LazyLock::new(|| {
+            core::array::from_fn(|i| match i {
+                0 => LargeGroupPoint::identity(),
+                _ => LargeGroupPoint::new(large_group_point(i as u64)),
+            })
+        });
 
     pub(crate) fn large_group_point(k: u64) -> [u64; 2] {
         assert_ne!(k, 0, "the identity has no coordinates");
@@ -786,5 +885,35 @@ pub(crate) mod tests {
 
         assert!(eq(&product.0, &multiple(all_ones * u128::from(i))));
         assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 - 1);
+    }
+
+    /// The entry that takes bytes builds no table for the generator of a curve that has one as a
+    /// constant: fourteen operations fewer for each side the generator is on.
+    #[test]
+    fn the_generator_brings_its_table() {
+        let all_ones = (0..256).fold(0, |k, _| (2 * k + 1) % u128::from(N));
+        let j = 0x0fed_cba9_8765_4321;
+        let g = LargeGroupPoint::GENERATOR_T;
+        let b = LargeGroupPoint::new(large_group_point(j));
+        let multiple =
+            |k: u128| WeierstrassPoint::Affine(large_group_point((k % u128::from(N)) as u64));
+        let loop_only = 63 * 4 + 64 * 2 - 1;
+
+        for (first, second, sum, tables) in [(g, b, 1 + j, 1), (b, g, j + 1, 1), (g, g, 2, 0)] {
+            CURVE_OPERATIONS.set(0);
+            let product =
+                LargeGroupPoint::linear_combination(&[0xff; 32], first, &[0xff; 32], second);
+
+            assert!(eq(&product.0, &multiple(all_ones * u128::from(sum))));
+            assert_eq!(CURVE_OPERATIONS.get(), tables * 14 + loop_only);
+        }
+
+        // The entry that takes bits builds both tables, as it did.
+        CURVE_OPERATIONS.set(0);
+        let ones = vec![true; 256];
+        let product = LargeGroupPoint::multi_scalar_multiplication(&ones, g, &ones, b);
+
+        assert!(eq(&product.0, &multiple(all_ones * u128::from(1 + j))));
+        assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + loop_only);
     }
 }
