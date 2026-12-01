@@ -557,6 +557,105 @@ fn bn254() {
     assert_eq!(unsafe { zkvm_bn254_g1_add(&g, &bad, &mut out) }, ZKVM_EFAIL);
 }
 
+/// The pairing takes a G2 point of the group, and fails on a point of the curve outside it.
+#[test]
+fn bn254_pairing() {
+    use ::substrate_bn::{AffineG2, Fq, Fq2, GroupError};
+
+    // What the crate itself says of an encoded G2 point.
+    let decoded = |g2: &[u8; 128]| {
+        let fq = |i: usize| Fq::from_slice(&g2[32 * i..32 * (i + 1)]).unwrap();
+        AffineG2::new(Fq2::new(fq(1), fq(0)), Fq2::new(fq(3), fq(2)))
+    };
+    let check = |pairs: &[Bn254PairingPair]| {
+        let mut verified = false;
+        let status = unsafe { zkvm_bn254_pairing(pairs.as_ptr(), pairs.len(), &mut verified) };
+        (status == ZKVM_EOK).then_some(verified)
+    };
+    let pair = |g1: [u8; 64], g2: [u8; 128]| Bn254PairingPair { g1, g2 };
+
+    let g1 = unhex_array::<64>(&format!("{:064x}{:064x}", 1, 2));
+    let neg_g1 = unhex_array::<64>(&format!(
+        "{:064x}30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd45",
+        1
+    ));
+    // The generator of G2, as x.c1, x.c0, y.c1, y.c0.
+    let g2 = unhex_array::<128>(concat!(
+        "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2",
+        "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed",
+        "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b",
+        "12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa",
+    ));
+
+    // e(G, H) e(-G, H) = 1, and e(G, H)^2 is not 1. A pair with the point at infinity is 1.
+    assert_eq!(check(&[pair(g1, g2), pair(neg_g1, g2)]), Some(true));
+    assert_eq!(check(&[pair(g1, g2), pair(g1, g2)]), Some(false));
+    assert_eq!(check(&[pair(g1, [0; 128])]), Some(true));
+    assert_eq!(check(&[pair([0; 64], g2)]), Some(true));
+
+    // Points of the twist's curve over Fq2 outside G2, in the same layout. The cofactor's prime
+    // factors are 10069, 5864401, 1875725156269 and one of 178 bits.
+    for outside in [
+        // of order 10069
+        concat!(
+            "090b3fcb150fffc9310e63214578d76e7d8993bc24a361d9f7771355e3a8d955",
+            "09613f08cc06c8f94e63635feebf3216da3d92f3248d6d3a96b88bbfef162220",
+            "1f7f26d86793a096a973b2a1cd1d39e61581638af8472155d61536068c116676",
+            "08ec5f069239e2d850312afc3fa1f9786b7561782ae0ee95b4a3859b00361909",
+        ),
+        // of order 5864401
+        concat!(
+            "12757923fab28571a5dd0424bf229c4a28c10a3d1416a9be668e082a85080ab4",
+            "2d60d6dd825c4e6ec0aa7117b70e7a902974b294a634e567b3fdbc275cceb233",
+            "109f50f59281552dd5d35a79a3904bdadf670f5ab360b004471e4bd7f7f11f71",
+            "2a47b79d8ad4b9e8bd9e6347f06ac57859f74b3f432ef8b02e8cb18160637b3d",
+        ),
+        // of order 1875725156269
+        concat!(
+            "2cfa3497078a7fe566c9e7b4b5a066fb6feed79f6609ce0b156e96c551875162",
+            "051000ab5706cf6f6d9822428f9d92ddbee5fd178afea26883a6b235a27ae368",
+            "22c08817c20855201e3ea955a2ede5fe4ed734bffa3e7e6440b0522703f9aab8",
+            "2d4dfb19850ec262d0d267ebf021ac8cf86531fd278516982bb92c21e8f64560",
+        ),
+        // of order 197620364512881247228717050342013327560683201906968909
+        concat!(
+            "260aa060566a73d148b015eef7b4f418303a741edfea64c9d39c62f383dc2f32",
+            "088fec8bde8671ed4c18ad9da2b35cf8291af3d663196db6623cbe6a5b330545",
+            "18376ae04a3c2d7a6ef5a4742d67ad77e333c585dedc5563aab9048667fb5531",
+            "07886d966ccadf421f0a72f954ccf785a090514876faf1e6ed73604d038018a7",
+        ),
+        // the generator moved by the point of order 10069
+        concat!(
+            "1cd27776bf3d041a33eecce6dea86d0348377d41cc1833a3f3df735ae6c6bef4",
+            "0d194d208cd14be279d7996fed4921466934aa9903cad93fc3cb5931ebe39d65",
+            "2be231ed9d8afb72dcbb141ce3b025b8f2fa460575f4e044f1a51c44a3279037",
+            "16ee8e3ab649c75165da3a0fb8bc1ca0b176581b09807d63b86a363e84ddc0de",
+        ),
+        // of large order
+        concat!(
+            "1e6b3de5cb2558055547214947432a32a18af5670ca4949e5f94b5d3c4325755",
+            "2c2950bfc9fc76cba6f9ebc2fe6dd7d9c5d7cc7c4b7037249299f605a8e96ef4",
+            "282364d6551604e3a58d356ea97463e7dc963aaa4baf8c43c59c0620de93a2cc",
+            "02f5f1c8df12fb1846771dd782dc0f551f4a420ede773a636a09b5a4b82b0492",
+        ),
+    ] {
+        let outside = unhex_array::<128>(outside);
+        // The curve has the point and the group does not: that, not the encoding, is what fails.
+        assert!(matches!(decoded(&outside), Err(GroupError::NotInSubgroup)));
+        assert_eq!(check(&[pair(g1, outside)]), None);
+        assert_eq!(check(&[pair(g1, g2), pair(neg_g1, outside)]), None);
+        // The point at infinity in G1 makes the pair 1, and the G2 point is checked still.
+        assert_eq!(check(&[pair([0; 64], outside)]), None);
+    }
+
+    // Off the curve: the generator with 1 added to y.c0.
+    let mut off = g2;
+    off[127] += 1;
+    assert!(matches!(decoded(&off), Err(GroupError::NotOnCurve)));
+    assert_eq!(check(&[pair(g1, off)]), None);
+    assert!(decoded(&g2).is_ok());
+}
+
 /// The full vector set, when `$PICO_ACCEL_VECTORS` names a directory of `<function>.json`.
 #[test]
 fn vectors() {
