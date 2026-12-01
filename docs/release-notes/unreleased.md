@@ -73,6 +73,12 @@ fixtures at 30M gas.
   at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
   `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
   about half the curve precompile calls, `p256verify` about 6% fewer instructions.
+- That loop spends fewer instructions around its curve calls. The complete addition compares the
+  x coordinates first, a limb at a time, and looks at y only when x agrees. The loop reads a
+  scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
+  secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
+  precompile calls fewer for a signature. A recovery on secp256k1 retires about 30% fewer
+  instructions. `k256` and `p256` take this when their pins of `pico-patch-libs` move.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
