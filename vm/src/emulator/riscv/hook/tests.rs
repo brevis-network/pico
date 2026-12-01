@@ -7,7 +7,7 @@
 
 use super::{
     default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_EDDECOMPRESS, FD_FP2_INV,
-    FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, SECP256K1_ECRECOVER,
+    FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -37,7 +37,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16]);
 }
 
 #[test]
@@ -52,6 +52,7 @@ fn every_hook_gives_its_known_answers() {
         (FD_BLS12_381_INVERSE, bls12_381_inverse_cases()),
         (FD_FP2_INV, fp2_inverse_cases()),
         (FD_FP2_SQRT, fp2_sqrt_cases()),
+        (FD_SECP256K1_GLV, secp256k1_glv_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -452,6 +453,138 @@ fn fp_request(len: usize, values: &[&BigUint]) -> Vec<u8> {
         buf.extend(be(value, len));
     }
     buf
+}
+
+/// The order of secp256k1's group, and the cube root of 1 modulo it by which the curve's
+/// endomorphism multiplies.
+fn secp256k1_order_and_lambda() -> (BigUint, BigUint) {
+    let n = Secp256k1Parameters::prime_group_order();
+    let lambda = BigUint::parse_bytes(
+        b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
+        16,
+    )
+    .unwrap();
+    assert!(((&lambda * &lambda + &lambda + 1u32) % &n).is_zero());
+    (n, lambda)
+}
+
+/// The scalar, big-endian in 32 bytes, answered with the signs and `|k1| || |k2|` in 16 bytes
+/// each. The answers are from integer arithmetic apart from the hook.
+fn secp256k1_glv_cases() -> Vec<Case> {
+    let (n, lambda) = secp256k1_order_and_lambda();
+    let answer = |hex: &str| Some(vec![unhex(hex)]);
+    vec![
+        // 0 = 0 + 0 * lambda, and 1 = 1 + 0 * lambda.
+        (
+            vec![0; 32],
+            answer("000000000000000000000000000000000000000000000000000000000000000000"),
+        ),
+        (
+            be(&BigUint::one(), 32),
+            answer("000000000000000000000000000000000100000000000000000000000000000000"),
+        ),
+        // n - 1 = -1.
+        (
+            be(&(&n - 1u32), 32),
+            answer("010000000000000000000000000000000100000000000000000000000000000000"),
+        ),
+        // lambda = 0 + 1 * lambda, and n - lambda = 0 - 1 * lambda.
+        (
+            be(&lambda, 32),
+            answer("000000000000000000000000000000000000000000000000000000000000000001"),
+        ),
+        (
+            be(&(&n - &lambda), 32),
+            answer("020000000000000000000000000000000000000000000000000000000000000001"),
+        ),
+        // 2^128, a scalar of 129 bits, and then one more for each pair of signs.
+        (
+            be(&(BigUint::one() << 128), 32),
+            answer("0314ca50f7a8e2f3f657c1108d9d44cfd83086d221a7d46bcde86c90e49284eb15"),
+        ),
+        (
+            unhex("a1865506aadbf8319b25f81fcec1496e2769e927e4bf156405372ef440e5c51e"),
+            answer("004c92a43368a29eeab356fa07db28fa197587a83894899cb52266e361cc9dbf85"),
+        ),
+        (
+            unhex("017f9ee6725ed09d3a0562d56abd685a48f165d57b00c7f4781ef86f5c8cc1ab"),
+            answer("012e81156ee48da9ef4e021a2607500efb296e149e58498258b44bfc7ffdc8bd52"),
+        ),
+        (
+            unhex("38f12d92a28f17d83ce44e27424458b6b6043106a85f68b6daa8b2a668d605d4"),
+            answer("02560bc461da286d96bd5505286bdd0405458943f9efa558768793ccb561d8a3f9"),
+        ),
+        (
+            unhex("fc45228f4bd571b0b41b5669a0729b23994395a774f0147f76f87a640701ad82"),
+            answer("0335ede16b3dd56b751358c0d48b7dc08358b14800531de25a5dc3f610574827c2"),
+        ),
+        // Not 32 bytes, and not below the order.
+        (vec![0; 31], None),
+        (vec![0; 33], None),
+        (be(&n, 32), None),
+        (vec![0xff; 32], None),
+    ]
+}
+
+/// The guest checks `k1 + k2 * lambda = k` and reads the halves from 16 bytes each. The hook has
+/// to give it that for every scalar, the ones that round furthest among them.
+#[test]
+fn a_glv_split_recombines_to_its_scalar_and_fits() {
+    let (n, lambda) = secp256k1_order_and_lambda();
+    let hook = default_hook_map()[&FD_SECP256K1_GLV];
+    let signed = |magnitude: &[u8], negative: bool| {
+        let magnitude = BigUint::from_bytes_be(magnitude);
+        if negative {
+            (&n - magnitude) % &n
+        } else {
+            magnitude
+        }
+    };
+
+    let mut scalars = vec![
+        BigUint::zero(),
+        BigUint::one(),
+        &n - 1u32,
+        lambda.clone(),
+        &lambda - 1u32,
+        &lambda + 1u32,
+        &n - &lambda,
+        (&n - 1u32) / 2u32,
+        (&n + 1u32) / 2u32,
+        &n / 3u32,
+        (BigUint::one() << 128) - 1u32,
+        BigUint::one() << 255,
+    ];
+    // The scalars `k` whose `b * k / n`, for a coordinate `b` of the hook's basis, falls nearest
+    // to a half-integer on either side: `b * k = (n - 1) / 2` and `(n + 1) / 2` modulo `n`.
+    for b in [
+        "3086d221a7d46bcde86c90e49284eb15",
+        "e4437ed6010e88286f547fa90abfe4c3",
+    ] {
+        let b = BigUint::parse_bytes(b.as_bytes(), 16).unwrap();
+        let b_inverse = b.modpow(&(&n - 2u32), &n);
+        scalars.push((&n - 1u32) / 2u32 * &b_inverse % &n);
+        scalars.push((&n + 1u32) / 2u32 * &b_inverse % &n);
+    }
+    // And a few thousand that are not special.
+    let (x, _) = Secp256k1Parameters::generator();
+    let mut k = lambda.clone();
+    for _ in 0..4000 {
+        k = (&k * &x + 1u32) % &n;
+        scalars.push(k.clone());
+    }
+
+    for k in scalars {
+        let answer = hook(&be(&k, 32));
+        let [answer] = answer.as_slice() else {
+            panic!("one value, not {}", answer.len());
+        };
+        assert_eq!(answer.len(), 33, "k = {k}");
+        assert!(answer[0] < 4, "k = {k}");
+        let k1 = signed(&answer[1..17], answer[0] & 1 == 1);
+        let k2 = signed(&answer[17..], answer[0] & 2 == 2);
+        assert_eq!((k1 + k2 * &lambda) % &n, k);
+    }
 }
 
 fn bls12_381_element(x: u8) -> Vec<u8> {
