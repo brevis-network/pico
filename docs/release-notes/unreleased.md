@@ -45,6 +45,10 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   BLS12-381. A guest asks them as it asks `FD_FP_INV` and `FD_FP_SQRT`, and checks the answer in
   proven code. A guest that writes to these fds needs a prover with them: an older prover logs a
   warning for an fd it does not know, and the guest fails when it reads the answer.
+- **A host hook for the split of a secp256k1 scalar**: fd 16 (`FD_SECP256K1_GLV`). It answers a
+  scalar below the group order with two halves of at most 128 bits, `k1 + k2 * lambda = k` modulo
+  the order, for the endomorphism of the curve. The guest checks the answer in proven code. A
+  guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above.
 
 ## Changed
 
@@ -77,8 +81,15 @@ fixtures at 30M gas.
   x coordinates first, a limb at a time, and looks at y only when x agrees. The loop reads a
   scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
   secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
-  precompile calls fewer for a signature. A recovery on secp256k1 retires about 30% fewer
-  instructions. `k256` and `p256` take this when their pins of `pico-patch-libs` move.
+  precompile calls fewer for a signature. These three take a recovery on secp256k1 from about
+  35,500 instructions to about 24,700. `k256` and `p256` take this when their pins of
+  `pico-patch-libs` move.
+- On secp256k1 that loop splits each scalar in two halves of 128 bits for the curve's
+  endomorphism, with the split from the hook above: 253 curve precompile calls for a recovery,
+  where it made 382. The price is about 2,700 instructions, 27,400 for a recovery in all, and 20
+  calls of `UINT256_MUL`, which ECDSA on secp256k1 did not call before. `k256` takes this when
+  its pin of `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature
+  then needs a prover with the hook.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
