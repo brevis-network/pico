@@ -108,3 +108,12 @@ fixtures at 30M gas.
   extended GCD instead of `modpow(p - 2)`: about 1 µs against 35–85 µs. The traces, and so the
   vks, are the same. On RTX 5090s, `bls12_g2msm` with 128 pairs proves in 61 s on one card where it
   took 160 s, and in 45 s on four where it took 77 s.
+- `zkvm_modexp` computes a modulus wider than 256 bits with its own code instead of revm's
+  (`aurora-engine-modexp`): plain products in 64-bit limbs, each reduced by long division whose
+  quotient digits come from a reciprocal of the modulus's top limb, and a sliding window over odd
+  powers of the base for a long exponent. Odd and even moduli take the same path, and the results
+  are the same. Instructions per call, measured alone: `mod_408_gas_base_heavy` 210k to 89k,
+  `mod_1045_gas_base_heavy` 498k to 194k, `mod_1024_exp_2` 2.46M to 0.92M; with exponent 0x10001,
+  a 128-byte modulus 216k to 150k and a 512-byte one 2.87M to 1.68M; `mod_odd_256b_exp_1024`
+  47.3M to 33.2M. A modulus of 33 to 64 bytes with a long exponent costs about what it did. A
+  modulus of at most 256 bits runs on `UINT256_MUL` as before. (#155)
