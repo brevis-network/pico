@@ -111,7 +111,7 @@ pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
     /// the entry of the ECDSA arithmetic. Panics: If a scalar has more than 32 bytes.
     ///
     /// It runs the loop of [`Self::multi_scalar_multiplication`] on the scalars' 64 digits,
-    /// unless the curve has a cheaper way.
+    /// unless the curve has a cheaper way, as secp256k1 does.
     fn linear_combination(k_be: &[u8], a: Self, l_be: &[u8], b: Self) -> Self {
         double_scalar_multiplication_be(k_be, &a, l_be, &b)
     }
@@ -246,14 +246,19 @@ pub(crate) fn double_scalar_multiplication_be<const N: usize, P: AffinePoint<N>>
     ])
 }
 
+/// Whether `point` is the curve's generator.
+pub(crate) fn is_generator<const N: usize, P: AffinePoint<N>>(point: &P) -> bool {
+    #[allow(deprecated)]
+    let generator = &P::GENERATOR;
+    !point.is_identity() && point.limbs_ref() == generator
+}
+
 /// The constant table of the generator's multiples, when `point` is the generator and the curve
 /// has one.
 fn generator_multiples_for<const N: usize, P: AffinePoint<N>>(
     point: &P,
 ) -> Option<&'static Multiples<P>> {
-    #[allow(deprecated)]
-    let is_generator = !point.is_identity() && *point.limbs_ref() == P::GENERATOR;
-    if is_generator {
+    if is_generator(point) {
         P::generator_multiples()
     } else {
         None
