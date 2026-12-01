@@ -6,8 +6,8 @@
 //! `chips::precompiles::edwards::tests`; it appears here for the requests those tests leave out.
 
 use super::{
-    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_EDDECOMPRESS, FD_FP2_INV,
-    FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
+    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_BN254_FINAL_EXP, FD_EDDECOMPRESS,
+    FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -37,7 +37,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17]);
 }
 
 #[test]
@@ -53,6 +53,7 @@ fn every_hook_gives_its_known_answers() {
         (FD_FP2_INV, fp2_inverse_cases()),
         (FD_FP2_SQRT, fp2_sqrt_cases()),
         (FD_SECP256K1_GLV, secp256k1_glv_cases()),
+        (FD_BN254_FINAL_EXP, bn254_final_exp_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -586,6 +587,147 @@ fn a_glv_split_recombines_to_its_scalar_and_fits() {
         let k2 = signed(&answer[17..], answer[0] & 2 == 2);
         assert_eq!((k1 + k2 * &lambda) % &n, k);
     }
+}
+
+/// The twelve coefficients of an element of BN254's `Fq12`, 32 bytes each. 1 has the witness
+/// `c = 1`, `i = 0`. Elements without a witness are in the test below: none is short to write.
+fn bn254_final_exp_cases() -> Vec<Case> {
+    let q = Bn254BaseField::modulus();
+    let element = |coefficients: &[(usize, &BigUint)]| {
+        let mut bytes = vec![0; 384];
+        for (position, value) in coefficients {
+            bytes[32 * position..32 * (position + 1)].copy_from_slice(&be(value, 32));
+        }
+        bytes
+    };
+    let one = BigUint::one();
+    let witness = |i: u8, c: Vec<u8>| Some(vec![[vec![1, i], c].concat()]);
+    vec![
+        (element(&[(0, &one)]), witness(0, element(&[(0, &one)]))),
+        // Zero has no witness either.
+        (element(&[]), Some(vec![vec![0]])),
+        // Not twelve coefficients, and a coefficient at the modulus.
+        (vec![0; 383], None),
+        (vec![0; 385], None),
+        (element(&[(0, &q)]), None),
+        (element(&[(0, &one), (11, &q)]), None),
+    ]
+}
+
+/// The guest checks `c != 0` and `f * w^i = c^lambda`. The hook has to give it that whenever the
+/// final exponentiation of `f` is 1, which is the case of an `r`-th power, and say it has no
+/// witness otherwise.
+#[test]
+fn a_final_exponentiation_witness_satisfies_the_guests_equation() {
+    let hook = default_hook_map()[&FD_BN254_FINAL_EXP];
+    let q = Bn254BaseField::modulus();
+    let x = BigUint::from(4965661367192848881u64);
+    let r = 36u8 * x.pow(4) + 36u8 * x.pow(3) + 18u8 * x.pow(2) + 6u8 * &x + 1u8;
+    let lambda = 6u8 * &x + 2u8 + &q + q.pow(3) - q.pow(2);
+
+    // Fq12 as six coefficients in Fq2 of 1, s, ..., s^5 with s^6 = 9 + u: plain integers, apart
+    // from the hook's arithmetic. In the hook's layout the coefficients of s^0, s^2, s^4 come
+    // first, then those of s^1, s^3, s^5.
+    type F2 = (BigUint, BigUint);
+    let mul2 = |a: &F2, b: &F2| -> F2 {
+        (
+            (&a.0 * &b.0 + &q * &q - &a.1 * &b.1) % &q,
+            (&a.0 * &b.1 + &a.1 * &b.0) % &q,
+        )
+    };
+    let add2 = |a: &F2, b: &F2| -> F2 { ((&a.0 + &b.0) % &q, (&a.1 + &b.1) % &q) };
+    let zero2 = || (BigUint::zero(), BigUint::zero());
+    let xi: F2 = (BigUint::from(9u8), BigUint::one());
+    let mul = |a: &[F2; 6], b: &[F2; 6]| -> [F2; 6] {
+        let mut wide: Vec<F2> = (0..11).map(|_| zero2()).collect();
+        for i in 0..6 {
+            for j in 0..6 {
+                wide[i + j] = add2(&wide[i + j], &mul2(&a[i], &b[j]));
+            }
+        }
+        for k in (6..11).rev() {
+            let folded = mul2(&wide[k], &xi);
+            wide[k - 6] = add2(&wide[k - 6], &folded);
+        }
+        core::array::from_fn(|i| wide[i].clone())
+    };
+    let one = || -> [F2; 6] {
+        core::array::from_fn(|i| {
+            if i == 0 {
+                (BigUint::one(), BigUint::zero())
+            } else {
+                zero2()
+            }
+        })
+    };
+    let pow = |a: &[F2; 6], e: &BigUint| -> [F2; 6] {
+        let mut res = one();
+        for i in (0..e.bits()).rev() {
+            res = mul(&res, &res);
+            if e.bit(i) {
+                res = mul(&res, a);
+            }
+        }
+        res
+    };
+    const ORDER: [usize; 6] = [0, 2, 4, 1, 3, 5];
+    let to_bytes = |a: &[F2; 6]| -> Vec<u8> {
+        ORDER
+            .iter()
+            .flat_map(|&i| [be(&a[i].0, 32), be(&a[i].1, 32)].concat())
+            .collect()
+    };
+    let from_bytes = |bytes: &[u8]| -> [F2; 6] {
+        let mut a = one();
+        for (k, &i) in ORDER.iter().enumerate() {
+            a[i] = (
+                BigUint::from_bytes_be(&bytes[64 * k..64 * k + 32]),
+                BigUint::from_bytes_be(&bytes[64 * k + 32..64 * k + 64]),
+            );
+        }
+        a
+    };
+
+    // w = s^((q^12 - 1) / 27), and a few elements that are not special.
+    let s: [F2; 6] = core::array::from_fn(|i| {
+        if i == 1 {
+            (BigUint::one(), BigUint::zero())
+        } else {
+            zero2()
+        }
+    });
+    let w = pow(&s, &((q.pow(12) - 1u8) / 27u8));
+    let mut seed = (BigUint::from(3u8), BigUint::from(5u8));
+    let mut element = || -> [F2; 6] {
+        core::array::from_fn(|_| {
+            seed = mul2(&seed, &seed);
+            seed.0 += 7u8;
+            (seed.0.clone() % &q, seed.1.clone())
+        })
+    };
+
+    let mut seen = [false; 3];
+    for _ in 0..6 {
+        let g = element();
+        // An r-th power: its final exponentiation is 1.
+        let f = pow(&g, &r);
+        let answer = hook(&to_bytes(&f));
+        let [answer] = answer.as_slice() else {
+            panic!("one value, not {}", answer.len());
+        };
+        assert_eq!((answer.len(), answer[0]), (386, 1));
+        let i = usize::from(answer[1]);
+        assert!(i < 3);
+        seen[i] = true;
+        let c = from_bytes(&answer[2..]);
+        assert_ne!(c, core::array::from_fn(|_| zero2()));
+        let scaled = (0..i).fold(f.clone(), |scaled, _| mul(&scaled, &w));
+        assert_eq!(pow(&c, &lambda), scaled);
+
+        // The element it was a power of is not one itself.
+        assert_eq!(hook(&to_bytes(&g)), vec![vec![0]]);
+    }
+    assert!(seen.iter().filter(|seen| **seen).count() >= 2);
 }
 
 fn bls12_381_element(x: u8) -> Vec<u8> {
