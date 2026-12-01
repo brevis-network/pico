@@ -211,19 +211,20 @@ pub trait WeierstrassAffinePoint<const N: usize>: AffinePoint<N> {
         let p1 = self.limbs_mut();
         let p2 = other.limbs_ref();
 
-        // Case 3: p1 equals p2.
-        if p1 == p2 {
-            self.double();
-            return;
-        }
-
-        // Case 4: p1 is the negation of p2.
-        // Note: If p1 and p2 are valid elliptic curve points, and p1.x == p2.x, that means that
-        // either p1.y == p2.y or p1.y + p2.y == p. Because we are past Case 4, we know that p1.y !=
-        // p2.y, so we can just check if p1.x == p2.x. Therefore, this implicitly checks that
-        // p1.x == p2.x AND p1.y + p2.y == p without modular negation.
-        if p1[..N / 2] == p2[..N / 2] {
-            *self = Self::infinity();
+        // Two points of the curve with the same x are equal or opposite, and nearly every
+        // addition is of points whose x differ in the first limb: so x is compared first, a limb
+        // at a time.
+        let half = N / 2;
+        if (0..half).all(|i| p1[i] == p2[i]) {
+            if (half..N).all(|i| p1[i] == p2[i]) {
+                // Case 3: p1 equals p2.
+                self.double();
+            } else {
+                // Case 4: p1 is the negation of p2. If p1 and p2 are valid elliptic curve points
+                // with p1.x == p2.x, then either p1.y == p2.y or p1.y + p2.y == p, and the first
+                // is ruled out.
+                *self = Self::infinity();
+            }
             return;
         }
 
@@ -394,6 +395,129 @@ mod tests {
         wrapped.complete_add_assign(&SmallCurvePoint::GENERATOR_T);
         assert!(wrapped.is_identity());
         points
+    }
+
+    /// Every pair of points of the small curve, the identity, equal points and opposite points
+    /// among them: `i * G + j * G = (i + j) * G`.
+    #[test]
+    fn the_complete_addition_is_the_groups() {
+        let points = small_curve();
+        for (i, a) in points.iter().enumerate() {
+            for (j, b) in points.iter().enumerate() {
+                let mut sum = *a;
+                sum.complete_add_assign(b);
+                assert_eq!(sum, points[(i + j) % ORDER], "{i}G + {j}G");
+            }
+        }
+    }
+
+    thread_local! {
+        /// The operations a [`WidePoint`] was asked for.
+        static WIDE_CALLS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    /// Four limbs to a coordinate, as on the 256-bit curves, and operations that only count
+    /// that they were called: for the cases the complete addition tells apart, which a point of
+    /// one limb to a coordinate cannot put to the test a limb at a time.
+    #[derive(Clone, Debug, PartialEq)]
+    struct WidePoint(Option<[u64; 8]>);
+
+    impl WeierstrassAffinePoint<8> for WidePoint {
+        fn infinity() -> Self {
+            Self(None)
+        }
+
+        fn is_infinity(&self) -> bool {
+            self.0.is_none()
+        }
+    }
+
+    impl AffinePoint<8> for WidePoint {
+        const GENERATOR: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+        #[allow(deprecated)]
+        const GENERATOR_T: Self = Self(Some(Self::GENERATOR));
+
+        fn new(limbs: [u64; 8]) -> Self {
+            Self(Some(limbs))
+        }
+
+        fn identity() -> Self {
+            Self::infinity()
+        }
+
+        fn is_identity(&self) -> bool {
+            self.is_infinity()
+        }
+
+        fn limbs_ref(&self) -> &[u64; 8] {
+            self.0.as_ref().unwrap()
+        }
+
+        fn limbs_mut(&mut self) -> &mut [u64; 8] {
+            self.0.as_mut().unwrap()
+        }
+
+        fn add_assign(&mut self, _: &Self) {
+            let (adds, doubles) = WIDE_CALLS.get();
+            WIDE_CALLS.set((adds + 1, doubles));
+        }
+
+        fn complete_add_assign(&mut self, other: &Self) {
+            self.weierstrass_add_assign(other);
+        }
+
+        fn double(&mut self) {
+            let (adds, doubles) = WIDE_CALLS.get();
+            WIDE_CALLS.set((adds, doubles + 1));
+        }
+    }
+
+    /// Which case the complete addition takes for two points that differ in some limbs: an
+    /// addition, a doubling, or neither, which leaves the identity.
+    fn wide_case(differing: &[usize]) -> (usize, usize, bool) {
+        #[allow(deprecated)]
+        let mut limbs = WidePoint::GENERATOR;
+        for i in differing {
+            limbs[*i] ^= 1 << 40;
+        }
+        let mut sum = WidePoint::GENERATOR_T;
+        WIDE_CALLS.set((0, 0));
+        sum.complete_add_assign(&WidePoint::new(limbs));
+        let (adds, doubles) = WIDE_CALLS.get();
+        (adds, doubles, sum.is_identity())
+    }
+
+    /// Every limb counts, of x and of y: two points are added when any limb of x differs,
+    /// whatever y is, doubled when no limb differs, and opposite when x agrees and any limb of y
+    /// differs.
+    #[test]
+    fn the_complete_addition_compares_every_limb() {
+        const ADDED: (usize, usize, bool) = (1, 0, false);
+        const DOUBLED: (usize, usize, bool) = (0, 1, false);
+        const OPPOSITE: (usize, usize, bool) = (0, 0, true);
+
+        assert_eq!(wide_case(&[]), DOUBLED);
+        for x in 0..4 {
+            assert_eq!(wide_case(&[x]), ADDED, "limb {x} of x differs");
+            for y in 4..8 {
+                assert_eq!(wide_case(&[x, y]), ADDED, "limbs {x} and {y} differ");
+            }
+        }
+        for y in 4..8 {
+            assert_eq!(wide_case(&[y]), OPPOSITE, "limb {y} of y differs");
+        }
+        assert_eq!(wide_case(&[0, 1, 2, 3]), ADDED);
+        assert_eq!(wide_case(&[4, 5, 6, 7]), OPPOSITE);
+
+        // The identity on either side takes no operation.
+        let mut sum = WidePoint::identity();
+        WIDE_CALLS.set((0, 0));
+        sum.complete_add_assign(&WidePoint::GENERATOR_T);
+        assert_eq!(sum, WidePoint::GENERATOR_T);
+        sum.complete_add_assign(&WidePoint::identity());
+        assert_eq!(sum, WidePoint::GENERATOR_T);
+        assert_eq!(WIDE_CALLS.get(), (0, 0));
     }
 
     fn bits_le(scalar: u128, len: usize) -> Vec<bool> {
