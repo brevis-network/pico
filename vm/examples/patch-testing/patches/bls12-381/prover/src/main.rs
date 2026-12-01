@@ -97,6 +97,8 @@ fn main() {
             BLS12381_FP_ADD,
             BLS12381_FP_SUB,
             BLS12381_FP_MUL,
+            BLS12381_FP2_ADD,
+            BLS12381_FP2_SUB,
             BLS12381_FP2_MUL
         ],
         commits = commits,
