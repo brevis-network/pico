@@ -3849,6 +3849,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pico-patch-libs"
+version = "3.2.0"
+source = "git+https://github.com/brevis-network/pico?rev=c6c2f2dc38d157efab6e4a5c7971b642654c1fb5#c6c2f2dc38d157efab6e4a5c7971b642654c1fb5"
+dependencies = [
+ "bincode",
+ "elliptic-curve",
+ "serde",
+]
+
+[[package]]
 name = "pico-perf"
 version = "3.2.0"
 dependencies = [
@@ -5199,7 +5209,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477#23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477"
+source = "git+https://github.com/brevis-network/bn?rev=ff1435ce3ab53dcc63bd3136d76275cf86c9af81#ff1435ce3ab53dcc63bd3136d76275cf86c9af81"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -5207,7 +5217,7 @@ dependencies = [
  "crunchy",
  "lazy_static",
  "num-bigint",
- "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=a56d10852397deeac2d1cb2d8a93448c3e351d8d)",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=c6c2f2dc38d157efab6e4a5c7971b642654c1fb5)",
  "rand 0.8.6",
  "rustc-hex",
 ]

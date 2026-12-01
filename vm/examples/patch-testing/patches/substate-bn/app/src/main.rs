@@ -6,7 +6,8 @@ use pico_sdk::{
     zkvm_accelerators::{zkvm_bn254_g1_mul, ZKVM_EOK},
 };
 use substrate_bn::{
-    pairing, pairing_batch, AffineG1, AffineG2, Fq, Fq2, Fr, Group, GroupError, Gt, G1, G2,
+    pairing, pairing_batch, pairing_check, AffineG1, AffineG2, Fq, Fq2, Fr, Group, GroupError, Gt,
+    G1, G2,
 };
 
 const ITERATIONS: usize = 6000;
@@ -179,6 +180,31 @@ pub fn main() {
         println!("cycle-tracker-end: bn254-pairing-check");
 
         assert_eq!(product, Gt::one());
+    }
+
+    // The same question without the value: `pairing_check` asks the host for a witness that the
+    // product is 1 and checks it, and computes the final exponentiation only when the host has
+    // none. One byte for each: 1 for a product that is 1.
+    {
+        let (p, q) = (G1::one(), G2::one());
+        let cancel = [(p * five, q * seven), (-(p * seven), q * five)];
+
+        println!("cycle-tracker-start: bn254-pairing-check-witness");
+        let holds = pairing_check(&cancel);
+        println!("cycle-tracker-end: bn254-pairing-check-witness");
+        commit_bytes(&[u8::from(holds)]);
+
+        // e(5P, 7Q) * e(7P, 5Q) = e(P, Q)^70 is not 1, and neither is e(P, Q): no witness.
+        commit_bytes(&[u8::from(pairing_check(&[
+            (p * five, q * seven),
+            (p * seven, q * five),
+        ]))]);
+        commit_bytes(&[u8::from(pairing_check(&[(p, q)]))]);
+        // e(P, Q) * e(-P, Q) = 1, with a pair in between that the point at infinity leaves out.
+        commit_bytes(&[u8::from(pairing_check(&[(p, q), (G1::zero(), q), (-p, q)]))]);
+        // No pairs, and only pairs with the point at infinity: the empty product.
+        commit_bytes(&[u8::from(pairing_check(&[]))]);
+        commit_bytes(&[u8::from(pairing_check(&[(p, G2::zero())]))]);
     }
 
     // Inverses and square roots. The guest takes each from a hint and only checks it, and which

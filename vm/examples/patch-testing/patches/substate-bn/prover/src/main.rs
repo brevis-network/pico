@@ -5,6 +5,10 @@ fn main() {
     // the host: Jacobian arithmetic converted to affine, each cross-checked against scalar
     // multiplication.
     //
+    // Then one byte for each product `pairing_check` is asked about, 1 for a product that is 1:
+    // two pairings that cancel, two products that are not 1, a product that is 1 around a pair
+    // with the point at infinity, and two empty products.
+    //
     // Then, big-endian: in Fq, the inverse of 3, the root 25^((q + 1) / 4) = -5 of 25, and two
     // zero bytes, as 3 and 5 are not squares; the inverse of 3 in Fr; and in Fq2, as `c0`, `c1`,
     // the inverse of 3 + 5u, the root of (3 + 5u)^2 that Algorithm 9 of eprint 2012/685 gives,
@@ -16,6 +20,7 @@ fn main() {
     let commits = common::hex(concat!(
         "1989717cd787a8aa374bb14212b72fa85e3b2667bc66f4f928b3e213b6f63e1d",
         "0bb5351414f358380b50fecf6731a6f908981d75a140cc01d6c157b425efed90",
+        "010000010101",
         "2042def740cbc01bd03583cf0100e593ba56470b9af68708d2c05d6490535385",
         "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd42",
         "00",
