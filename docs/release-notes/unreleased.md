@@ -84,3 +84,9 @@ fixtures at 30M gas.
   inversion for every point.
 - `substrate-bn` adds, subtracts and negates in `Fq2` with one precompile call instead of two
   base-field calls. `ec_pairing_2_pair` retires about 15% fewer instructions.
+- `substrate-bn` decides whether a point of the twist's curve is in G2 with one multiplication by
+  the 63-bit parameter of the curve and the endomorphism the Miller loop uses, where it multiplied
+  by the 254-bit order of the group: about 2,200 field precompile calls for a point instead of
+  about 8,200. `zkvm_bn254_pairing` builds every G2 point through that check, and takes and
+  refuses the same points as before. `ec_pairing_2_pair` retires about 30% fewer instructions
+  again.
