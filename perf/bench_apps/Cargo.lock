@@ -4285,7 +4285,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477#23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477"
+source = "git+https://github.com/brevis-network/bn?rev=ff1435ce3ab53dcc63bd3136d76275cf86c9af81#ff1435ce3ab53dcc63bd3136d76275cf86c9af81"
 dependencies = [
  "bytemuck",
  "byteorder",
