@@ -3824,6 +3824,7 @@ version = "3.2.0"
 dependencies = [
  "bincode",
  "elliptic-curve",
+ "num-bigint",
  "serde",
 ]
 

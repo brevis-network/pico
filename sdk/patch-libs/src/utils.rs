@@ -98,52 +98,131 @@ pub trait AffinePoint<const N: usize>: Clone + Sized {
         b_bits_le: &[bool],
         b: Self,
     ) -> Self {
-        const WINDOW: usize = 4;
+        double_scalar_multiplication(a_bits_le, a, b_bits_le, b)
+    }
 
-        // The length of the bit vectors must be the same.
-        assert_eq!(a_bits_le.len(), b_bits_le.len());
+    /// Computes `k * a + l * b` for scalars given as big-endian bytes, at most 32 each. This is
+    /// the entry of the ECDSA arithmetic. Panics: If a scalar has more than 32 bytes.
+    ///
+    /// It runs the loop of [`Self::multi_scalar_multiplication`] on the scalars' 64 digits,
+    /// unless the curve has a cheaper way.
+    fn linear_combination(k_be: &[u8], a: Self, l_be: &[u8], b: Self) -> Self {
+        double_scalar_multiplication_be(k_be, &a, l_be, &b)
+    }
+}
 
-        // `table[i]` is `i * point`.
-        let multiples = |point: &Self| {
-            let mut table: [Self; 1 << WINDOW] = core::array::from_fn(|_| Self::identity());
-            table[1] = point.clone();
-            for i in 2..table.len() {
-                let mut multiple = table[i - 1].clone();
-                multiple.complete_add_assign(point);
-                table[i] = multiple;
-            }
-            table
-        };
-        let digit = |window_le: &[bool]| {
-            window_le
-                .iter()
-                .rev()
-                .fold(0, |value, bit| (value << 1) | usize::from(*bit))
-        };
+/// The digits in base 16 of a scalar of at most 32 big-endian bytes, least significant first:
+/// the two halves of each byte. Panics: If the bytes have len > 32.
+#[inline]
+pub(crate) fn be_bytes_to_le_digits(be_bytes: &[u8]) -> [u8; 64] {
+    assert!(be_bytes.len() <= 32);
+    let mut digits = [0; 64];
+    for (pair, byte) in digits
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(be_bytes.iter().rev())
+    {
+        *pair = [byte & 15, byte >> 4];
+    }
+    digits
+}
 
-        let a_multiples = multiples(&a);
-        let b_multiples = multiples(&b);
+/// The bits of a scalar that one window takes: a digit in base 16.
+pub(crate) const WINDOW: usize = 4;
 
-        let mut res: Self = Self::identity();
-        let windows = a_bits_le.chunks(WINDOW).zip(b_bits_le.chunks(WINDOW));
-        for (a_window, b_window) in windows.rev() {
-            // A point's `double` need not accept the identity, whose double is itself. Only the
-            // top window can be narrower than the others, and no doubling comes before it.
-            if !res.is_identity() {
-                for _ in 0..WINDOW {
-                    res.double();
-                }
-            }
-            let (a_digit, b_digit) = (digit(a_window), digit(b_window));
-            if a_digit != 0 {
-                res.complete_add_assign(&a_multiples[a_digit]);
-            }
-            if b_digit != 0 {
-                res.complete_add_assign(&b_multiples[b_digit]);
+/// The multiples of a point that a window adds: `table[i]` is `i * point`.
+pub type Multiples<P> = [P; 1 << WINDOW];
+
+/// `table[i]` is `i * point`, for the digits of a window.
+pub(crate) fn multiples<const N: usize, P: AffinePoint<N>>(point: &P) -> Multiples<P> {
+    let mut table: Multiples<P> = core::array::from_fn(|_| P::identity());
+    table[1] = point.clone();
+    for i in 2..table.len() {
+        let mut multiple = table[i - 1].clone();
+        multiple.complete_add_assign(point);
+        table[i] = multiple;
+    }
+    table
+}
+
+/// The sum of `k * point` over the terms, each given as the digits of its scalar `k` in base 16,
+/// least significant first, and the multiples of its point. The scalars have the same number of
+/// digits, and a digit of 16 or more panics.
+///
+/// All the products go into one accumulator, so a doubling serves every scalar, and each digit
+/// adds one of the first fifteen multiples of its point.
+pub(crate) fn windowed_sum<const N: usize, P: AffinePoint<N>>(
+    terms: &[(&[u8], &Multiples<P>)],
+) -> P {
+    let Some(((first_digits, _), rest)) = terms.split_first() else {
+        return P::identity();
+    };
+    let len = first_digits.len();
+    for (digits, _) in rest {
+        assert_eq!(digits.len(), len);
+    }
+
+    let mut res = P::identity();
+    for window in (0..len).rev() {
+        // A point's `double` need not accept the identity, whose double is itself.
+        if !res.is_identity() {
+            for _ in 0..WINDOW {
+                res.double();
             }
         }
-        res
+        for (digits, table) in terms {
+            let digit = usize::from(digits[window]);
+            if digit != 0 {
+                res.complete_add_assign(&table[digit]);
+            }
+        }
     }
+    res
+}
+
+/// `k * a + l * b` for any point type, from the bits of `k` and `l`, least significant first:
+/// what [`AffinePoint::multi_scalar_multiplication`] does.
+pub(crate) fn double_scalar_multiplication<const N: usize, P: AffinePoint<N>>(
+    a_bits_le: &[bool],
+    a: P,
+    b_bits_le: &[bool],
+    b: P,
+) -> P {
+    // The length of the bit vectors must be the same.
+    assert_eq!(a_bits_le.len(), b_bits_le.len());
+    // Four bits to a digit. Only the top digit can have fewer.
+    let digits = |bits_le: &[bool]| -> Vec<u8> {
+        bits_le
+            .chunks(WINDOW)
+            .map(|window_le| {
+                window_le
+                    .iter()
+                    .rev()
+                    .fold(0, |value, bit| (value << 1) | u8::from(*bit))
+            })
+            .collect()
+    };
+
+    windowed_sum(&[
+        (&digits(a_bits_le), &multiples(&a)),
+        (&digits(b_bits_le), &multiples(&b)),
+    ])
+}
+
+/// `k * a + l * b` for any point type, from `k` and `l` as big-endian bytes, at most 32 each:
+/// what [`AffinePoint::linear_combination`] does unless the curve has a cheaper way. It makes the
+/// curve operations of [`double_scalar_multiplication`] on the scalars' 256 bits.
+pub(crate) fn double_scalar_multiplication_be<const N: usize, P: AffinePoint<N>>(
+    k_be: &[u8],
+    a: &P,
+    l_be: &[u8],
+    b: &P,
+) -> P {
+    windowed_sum(&[
+        (&be_bytes_to_le_digits(k_be), &multiples(a)),
+        (&be_bytes_to_le_digits(l_be), &multiples(b)),
+    ])
 }
 
 /// Errors that can occur during scalar multiplication of an [`AffinePoint`].
@@ -234,20 +313,20 @@ pub trait WeierstrassAffinePoint<const N: usize>: AffinePoint<N> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::Cell;
 
     thread_local! {
         /// The calls to `add_assign` and `double` that reached the group operation.
-        static CURVE_OPERATIONS: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static CURVE_OPERATIONS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn count_operation() {
         CURVE_OPERATIONS.set(CURVE_OPERATIONS.get() + 1);
     }
 
-    fn eq<const N: usize>(a: &WeierstrassPoint<N>, b: &WeierstrassPoint<N>) -> bool {
+    pub(crate) fn eq<const N: usize>(a: &WeierstrassPoint<N>, b: &WeierstrassPoint<N>) -> bool {
         match (a, b) {
             (WeierstrassPoint::Infinity, WeierstrassPoint::Infinity) => true,
             (WeierstrassPoint::Affine(a), WeierstrassPoint::Affine(b)) => a == b,
@@ -261,7 +340,7 @@ mod tests {
     macro_rules! test_point {
         ($point:ident, $generator:expr, $add:expr, $double:expr) => {
             #[derive(Copy, Clone, Debug)]
-            struct $point(WeierstrassPoint<2>);
+            pub(crate) struct $point(pub(crate) WeierstrassPoint<2>);
 
             impl PartialEq for $point {
                 fn eq(&self, other: &Self) -> bool {
@@ -336,9 +415,9 @@ mod tests {
     }
 
     /// The field of the small curve.
-    const P: u64 = 43;
+    pub(crate) const P: u64 = 43;
     /// The number of points on the small curve.
-    const ORDER: usize = 31;
+    pub(crate) const ORDER: usize = 31;
 
     fn inverse(x: u64) -> u64 {
         (0..P - 2).fold(1, |inverse, _| inverse * x % P)
@@ -362,7 +441,7 @@ mod tests {
     test_point!(SmallCurvePoint, [7, 7], chord, tangent);
 
     /// The order of the large group, a prime.
-    const N: u64 = (1 << 62) - 57;
+    pub(crate) const N: u64 = (1 << 62) - 57;
 
     // The integer `k` modulo `N` as the "point" `(min(k, N - k), k)`, so that, as on a curve,
     // two points have the same `x` exactly when they are equal or opposite. In a group this
@@ -374,13 +453,13 @@ mod tests {
         |[_, k]: [u64; 2]| large_group_point(2 * k % N)
     );
 
-    fn large_group_point(k: u64) -> [u64; 2] {
+    pub(crate) fn large_group_point(k: u64) -> [u64; 2] {
         assert_ne!(k, 0, "the identity has no coordinates");
         [k.min(N - k), k]
     }
 
     /// `points[k]` is `k` times the generator, for every element of the small curve's group.
-    fn small_curve() -> Vec<SmallCurvePoint> {
+    pub(crate) fn small_curve() -> Vec<SmallCurvePoint> {
         #[allow(deprecated)]
         let [x, y] = SmallCurvePoint::GENERATOR;
         assert_eq!(y * y % P, (x * x * x + 7) % P);
@@ -555,6 +634,118 @@ mod tests {
         }
     }
 
+    /// The 256 bits of a scalar of at most 32 big-endian bytes, least significant first.
+    fn be_bytes_to_le_bits(be_bytes: &[u8]) -> [bool; 256] {
+        let mut bits = [false; 256];
+        for (i, &byte) in be_bytes.iter().rev().enumerate() {
+            for j in 0..8 {
+                bits[i * 8 + j] = ((byte >> j) & 1) == 1;
+            }
+        }
+        bits
+    }
+
+    #[test]
+    fn the_digits_of_bytes_are_the_digits_of_their_bits() {
+        // Every value of a byte, in scalars of 32 bytes; then shorter scalars.
+        let mut scalars: Vec<Vec<u8>> = (0..8u8)
+            .map(|i| (0..32).map(|j| 32 * i + j).collect())
+            .collect();
+        scalars.extend([0, 1, 2, 31].map(|len| vec![0xa5; len]));
+        for be_bytes in scalars {
+            let bits = be_bytes_to_le_bits(&be_bytes);
+            let digits = be_bytes_to_le_digits(&be_bytes);
+            for (digit, window_le) in digits.iter().zip(bits.as_chunks::<WINDOW>().0) {
+                let of_bits = (0..WINDOW).fold(0, |value, j| value | u8::from(window_le[j]) << j);
+                assert_eq!(*digit, of_bits);
+            }
+        }
+    }
+
+    /// The entry that takes the scalars as bytes, against the group's own arithmetic.
+    #[test]
+    fn the_entry_for_bytes_agrees_with_the_group() {
+        let points = small_curve();
+        let scalars: [u16; 12] = [
+            0, 1, 2, 15, 16, 0xff, 0x100, 0x5a5, 0x1234, 0x7e6f, 0xfedc, 0xffff,
+        ];
+        // Two bytes, and one byte or none for the scalars that fit.
+        let be_bytes = |k: u16, short: bool| match k {
+            0 if short => vec![],
+            1..=0xff if short => vec![k as u8],
+            _ => k.to_be_bytes().to_vec(),
+        };
+        for (i, a) in points.iter().enumerate() {
+            for (j, b) in points.iter().enumerate() {
+                for k in scalars {
+                    for l in scalars {
+                        for short in [false, true] {
+                            let product = SmallCurvePoint::linear_combination(
+                                &be_bytes(k, short),
+                                *a,
+                                &be_bytes(l, !short),
+                                *b,
+                            );
+                            let expected = (k as usize * i + l as usize * j) % ORDER;
+                            assert_eq!(product, points[expected], "{k} * {i}G + {l} * {j}G");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// No term, one, two and three, against the group.
+    #[test]
+    fn the_windowed_sum_takes_any_number_of_terms() {
+        let points = small_curve();
+        assert!(windowed_sum::<2, SmallCurvePoint>(&[]).is_identity());
+
+        // Scalars 0x2b, 0x10 and 0x0f, as digits, of the points 3G, 5G and 11G.
+        let (indices, scalars) = ([3, 5, 11], [0x2b, 0x10, 0x0f]);
+        let digits: [&[u8]; 3] = [&[11, 2], &[0, 1], &[15, 0]];
+        let tables = indices.map(|i| multiples(&points[i]));
+        for count in 1..=3 {
+            let terms: Vec<_> = (0..count).map(|t| (digits[t], &tables[t])).collect();
+            let expected: usize = (0..count).map(|t| scalars[t] * indices[t]).sum();
+            assert_eq!(
+                windowed_sum(&terms),
+                points[expected % ORDER],
+                "{count} term(s)"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion `left == right` failed")]
+    fn terms_with_different_numbers_of_digits_are_refused() {
+        let table = multiples(&SmallCurvePoint::GENERATOR_T);
+        // The second has more digits, which the loop would not read.
+        windowed_sum(&[(&[1][..], &table), (&[1, 2][..], &table)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn a_digit_of_sixteen_is_refused() {
+        let table = multiples(&SmallCurvePoint::GENERATOR_T);
+        windowed_sum(&[(&[16][..], &table)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion `left == right` failed")]
+    fn scalars_with_different_numbers_of_bits_are_refused() {
+        let g = SmallCurvePoint::GENERATOR_T;
+        // Four bits and three, which are one digit each.
+        SmallCurvePoint::multi_scalar_multiplication(&[true; 4], g, &[true; 3], g);
+    }
+
+    #[test]
+    #[should_panic(expected = "be_bytes.len() <= 32")]
+    fn a_scalar_of_33_bytes_is_refused() {
+        let g = SmallCurvePoint::GENERATOR_T;
+        SmallCurvePoint::linear_combination(&[1], g, &[0; 33], g);
+    }
+
     #[test]
     fn two_256_bit_scalars_take_407_curve_operations() {
         let ones = vec![true; 256];
@@ -579,6 +770,19 @@ mod tests {
         // With one scalar zero, only the other's windows add.
         CURVE_OPERATIONS.set(0);
         let product = LargeGroupPoint::multi_scalar_multiplication(&ones, a, &[false; 256], b);
+
+        assert!(eq(&product.0, &multiple(all_ones * u128::from(i))));
+        assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 - 1);
+
+        // The entry that takes the scalars as bytes makes the same operations.
+        CURVE_OPERATIONS.set(0);
+        let product = LargeGroupPoint::linear_combination(&[0xff; 32], a, &[0xff; 32], b);
+
+        assert!(eq(&product.0, &multiple(all_ones * u128::from(i + j))));
+        assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 * 2 - 1);
+
+        CURVE_OPERATIONS.set(0);
+        let product = LargeGroupPoint::linear_combination(&[0xff; 32], a, &[], b);
 
         assert!(eq(&product.0, &multiple(all_ones * u128::from(i))));
         assert_eq!(CURVE_OPERATIONS.get(), 2 * 14 + 63 * 4 + 64 - 1);
