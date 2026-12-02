@@ -159,6 +159,14 @@ mod build {
         cache_dir: &Path,
         options: &AotBuildOptions,
     ) -> Result<PathBuf, ProveError> {
+        // `build.rs` found no Pico sources beside `pico-aot-runtime`: no library would load.
+        if SOURCE_FINGERPRINT == 0 {
+            return Err(fail(
+                "this host's `pico-aot-runtime` was built without Pico's sources (vendored or \
+                 from a registry); build it from a Pico checkout or git dependency"
+                    .into(),
+            ));
+        }
         let sha = elf_sha256(elf);
         let program = try_parse_elf(elf).map_err(ProveError::InvalidElf)?;
         let decoded = fnv(format!(

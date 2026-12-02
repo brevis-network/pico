@@ -33,8 +33,8 @@ pub const LIBRARY_ABI_VERSION: u32 = 3;
 /// The symbol [`export_library!`] exports: `extern "C" fn() -> *const LibraryDescriptor`.
 pub const LIBRARY_ENTRY: &str = "pico_aot_library";
 
-// `SOURCE_FINGERPRINT`, a hash of this crate's and `pico-vm`'s sources, and `RUSTC_VERSION`
-// (`build.rs`).
+// `SOURCE_FINGERPRINT`, a hash of the Pico sources a library builds (0 without them), and
+// `RUSTC_VERSION` (`build.rs`).
 include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 
 /// What a library exports under [`LIBRARY_ENTRY`]. The first four fields are read before the
@@ -425,6 +425,14 @@ mod loader {
             return Err(format!(
                 "built against library ABI {abi}; this host has {LIBRARY_ABI_VERSION}"
             ));
+        }
+        // 0: built without Pico's sources beside it (`build.rs`), so nothing vouches for either.
+        if source == 0 || SOURCE_FINGERPRINT == 0 {
+            return Err(
+                "built, or this host was, without Pico's sources (a vendored or registry \
+                 `pico-aot-runtime`), so the two cannot be matched"
+                    .into(),
+            );
         }
         if source != SOURCE_FINGERPRINT {
             return Err(format!(

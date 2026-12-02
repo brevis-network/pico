@@ -1,5 +1,6 @@
-//! Writes `SOURCE_FINGERPRINT`, an FNV-1a hash of the sources and manifests of every Pico crate a
-//! runtime-loaded AOT library builds, and `RUSTC_VERSION`, the compiler's `rustc -vV`, which the
+//! Writes `SOURCE_FINGERPRINT`, an FNV-1a hash of the Rust sources and manifests of every Pico
+//! crate a runtime-loaded AOT library builds (0 when they are not beside this crate, as under
+//! `cargo vendor`), and `RUSTC_VERSION`, the compiler's `rustc -vV`, which the
 //! library and its host compare: generated code shares their layouts and behaviour, so a library
 //! built from other sources or by another compiler is not the host's. FNV-1a because its value is
 //! fixed by its definition, unlike std's hashers, which may change between releases.
@@ -21,8 +22,8 @@ fn fnv(hash: u64, bytes: &[u8]) -> u64 {
     })
 }
 
-/// Every file under `dir`, recursively, in sorted order so the hash does not depend on the
-/// directory listing's order.
+/// Every `.rs` file under `dir`, recursively, in sorted order so the hash does not depend on the
+/// directory listing's order. Other files (editor or OS droppings) are not sources.
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
@@ -32,7 +33,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for path in entries {
         if path.is_dir() {
             files(&path, out);
-        } else {
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
             out.push(path);
         }
     }
@@ -44,8 +45,8 @@ fn main() {
     let mut hash = FNV_OFFSET_BASIS;
     // Every Pico crate a library compiles (the CUDA ones it never enables aside), with its manifest,
     // and the workspace manifest they inherit from.
-    let mut found = vec![manifest.join("../Cargo.toml")];
-    for root in [
+    let workspace = manifest.join("../Cargo.toml");
+    let roots = [
         ".",
         "../vm",
         "../aot-pure",
@@ -53,17 +54,30 @@ fn main() {
         "../mle-cpu",
         "../verifier",
         "../derive",
-    ] {
-        let dir = manifest.join(root);
-        found.push(dir.join("Cargo.toml"));
-        files(&dir.join("src"), &mut found);
-        println!("cargo:rerun-if-changed={}", dir.join("src").display());
-    }
-    for path in found {
-        println!("cargo:rerun-if-changed={}", path.display());
-        let name = path.strip_prefix(&manifest).expect("under the manifest");
-        hash = fnv(hash, name.to_string_lossy().as_bytes());
-        hash = fnv(hash, &fs::read(&path).expect("a source file"));
+    ];
+    // Outside the workspace (`cargo vendor`, a registry) those sources are not here: 0, which no
+    // library or host accepts.
+    let available = workspace.is_file()
+        && roots
+            .iter()
+            .all(|root| manifest.join(root).join("src").is_dir());
+    if available {
+        let mut found = vec![workspace];
+        for root in roots {
+            let dir = manifest.join(root);
+            found.push(dir.join("Cargo.toml"));
+            files(&dir.join("src"), &mut found);
+            println!("cargo:rerun-if-changed={}", dir.join("src").display());
+        }
+        for path in found {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let name = path.strip_prefix(&manifest).expect("under the manifest");
+            hash = fnv(hash, name.to_string_lossy().as_bytes());
+            hash = fnv(hash, &fs::read(&path).expect("a source file"));
+        }
+    } else {
+        println!("cargo:rerun-if-changed=build.rs");
+        hash = 0;
     }
     // The compiler building this crate, which a library and its host must share: two releases may
     // lay out the same enum differently.
