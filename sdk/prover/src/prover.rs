@@ -326,6 +326,19 @@ impl AotRegistration {
                 .map_err(ProveError::AotRegistration),
         }
     }
+
+    /// Whether the process can take the program, checked when the prover is set up rather than at
+    /// its first run. Another guest's run in flight ([`AotError::Busy`]) is no refusal: it ends,
+    /// and each run takes its own lease.
+    ///
+    /// [`AotError::Busy`]: pico_aot_runtime::AotError::Busy
+    #[cfg(any(feature = "aot", feature = "cuda"))]
+    fn check(self) -> Result<(), ProveError> {
+        match self.lease() {
+            Err(ProveError::AotRegistration(pico_aot_runtime::AotError::Busy { .. })) => Ok(()),
+            result => result.map(drop),
+        }
+    }
 }
 
 impl ProverBuilder {
@@ -1008,8 +1021,8 @@ impl ProverBuilder {
 
     /// Registers the AOT program, or in a `cuda` build the interpreted runtime, for the process:
     /// what the pipeline's snapshot thread will run. A linked program is registered for good; a
-    /// loaded library's program and the interpreted runtime are activated once here, so a refusal
-    /// surfaces now, and again for each run ([`AotRegistration::lease`]).
+    /// loaded library's program and the interpreted runtime are checked here, so a refusal surfaces
+    /// now ([`AotRegistration::check`]), and leased for each run ([`AotRegistration::lease`]).
     fn register_aot(&self) -> Result<AotRegistration, ProveError> {
         #[cfg(feature = "aot")]
         match self.aot {
@@ -1019,7 +1032,7 @@ impl ProverBuilder {
             }
             Some(AotCode::Loaded(library)) => {
                 let registration = AotRegistration::PerRun(Some(library.program()));
-                registration.lease()?;
+                registration.check()?;
                 return Ok(registration);
             }
             None => {}
@@ -1027,7 +1040,7 @@ impl ProverBuilder {
         #[cfg(feature = "cuda")]
         if self.interpreted_aot_runtime && !self.serial_emulation {
             let registration = AotRegistration::PerRun(None);
-            registration.lease()?;
+            registration.check()?;
             return Ok(registration);
         }
         Ok(AotRegistration::Fixed)
@@ -1503,7 +1516,7 @@ impl Prover {
         )
         .map_err(|e| ProveError::InconsistentOptions(e.to_string()))?;
         let registration = AotRegistration::PerRun(Some(library.program()));
-        registration.lease()?;
+        registration.check()?;
         self.emulation = EmulationPath::Pipeline {
             workers,
             snapshot_main,

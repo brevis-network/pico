@@ -145,11 +145,14 @@ fn a_process_switches_between_loaded_libraries() {
         .aot_library(fib)
         .build()
         .expect("fib prover");
+    // Built while a fib run holds the process's AOT slot: the build is not refused for it.
+    let fib_run = pico_aot_runtime::activate(fib.program()).expect("a lease on fib's program");
     let second_prover = crate::Prover::builder(SECOND)
         .chunk_size(SMALL_CHUNK)
         .aot_library(second)
         .build()
-        .expect("a second guest's prover, built while the first one's lives");
+        .expect("a second guest's prover, built while a fib run is in flight");
+    drop(fib_run);
     let fib_interpreted = emulate_fib(emulator_opts(SMALL_CHUNK)).committed_bytes;
     let second_interpreted = crate::Prover::builder(SECOND)
         .chunk_size(SMALL_CHUNK)
