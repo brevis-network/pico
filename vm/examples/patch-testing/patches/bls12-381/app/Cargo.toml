@@ -9,4 +9,9 @@ categories = { workspace = true }
 
 [dependencies]
 pico-sdk = { workspace = true }
-bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "5b3ea7ee31b378e8c57b20ad342cbe64e157d0c6" } # perf/fewer-field-calls
+bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "e7fa7822b1140f914ec4dee32c4adf8b842728a2" } # pico-v3.2.1
+# `Gt::generator`, which the `Group` trait provides.
+group = { version = "0.13", default-features = false }
+# Its build script writes the trusted setup for the zkVM's representation of a field element, which
+# the case reads back. At the commit perf/bench_apps pins.
+kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "f80c81d356ef5f184b90f6fc7c2bdc80b63f13d4" } # build/bls12-381-fewer-field-calls

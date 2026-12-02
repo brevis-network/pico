@@ -11,6 +11,12 @@ fn main() {
     // (3 + 5u)^2 that Algorithm 9 of eprint 2012/685 gives, which is 3 + 5u; a zero byte, as
     // 3 + 5u is not a square; and the inverse of the scalar 5, little-endian. These are from
     // integer arithmetic on the host, apart from any curve library.
+    //
+    // Then the known answers of the code only the zkVM build runs: the SDK's G1 and G2 MSMs of G,
+    // 2G and 7G by 2^256 - 1, 0x1111..11 and 5, its maps of 0x1212..12 to G1 and of
+    // 0x1212..12 + 0x0b0b..0b u to G2, all from revm's EIP-2537 precompiles on blst; kzg-rs's
+    // first and last G1 setup points and [tau]G2, compressed, as its trusted_setup.txt has them;
+    // then 1 and 0, the verdicts on geth's pointEvaluation1 and on it with y changed.
     let commits = common::hex(concat!(
         "1098f178f84fc753a76bb63709e9be91eec3ff5f7f3a5f4836f34fe8a1a6d6c5578d8fd820573cef3a01e2bfef3eaf3a",
         "0ea923110b733b531006075f796cc9368f2477fe26020f465468efbb380ce1f8eebaf5c770f31d320f9bd378dc758436",
@@ -87,6 +93,29 @@ fn main() {
         "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
         "00",
         "34333333cccccccc656a65669b953e3203e82d6c9e81ef512b4b2b4c98978e45",
+        // G1 MSM.
+        "0b05f297b4ec58a509c51cb532b80402a482e963827a53cb40b0b332c842309585bded5ecc47355322ab03f58ed488a5",
+        "0eff49ea052bd2eb09b9285246fdf93dc0cd0083934934cc3c2e75ec669b0643d4811fa8835bda8cfe6680e5c44f05f2",
+        // G2 MSM.
+        "0852b8f321eb919f6b811b703a669c997a249fe140a7761883a6b15d119b4eac017ea63c6905bad786a373fbe0428910",
+        "10931f08623bfe0d752f5a7c8335e6b94222c2ca8bf229f1ecacff95c08df1e71f7afcbae6df2fcda41ed701040d1eaa",
+        "11b78730bc871d94e4d9c7c607c8520cdb020a9038d91dd5bb43bfdf5bf1bb2eeb82c135f11fa0282a7e6ce682dd4d18",
+        "17a4d10f4ddf8f139f513b0981522aedd18aedfe3b18d59f6a92af54713d6fa5b867ea38c605ad177b94070fc1e15b83",
+        // Map to G1.
+        "07887c367461b9f423e92900b2375113f0deea21b670d1b7dd33bf6095ddaad1d0d3931f69b67b8d97296b3c273fa8aa",
+        "08afd87f563746ab9656211e657e3d48154e52d933c5e25f1cd975f7c9db0b07ee190b33b33357e0209179e06c4c7a25",
+        // Map to G2.
+        "1026e27a382c46edcd35fb495040e02682a5229a3fd962aaedc0130cb3eb7aeddf458e30fb87c237062544027fd7cfdf",
+        "14b62cc8af207cae4f4eb19a59b9c7d6149a7a9aa465f2e302bc5080c0e04eab150e4d751f512ed4cf5798db55ce9493",
+        "17f6c382f96d4189d0bda71765eb493ea308002d70ce996730b3f53bba684ef845a0af3c26a9602b055fbc5374651bcc",
+        "15dbb1c8b3bd9bd696eaae4813479ea0a37fc0e55df2569ebb548233866ca77a254f7a9fb9f919563253feae3f2c1ea3",
+        // kzg-rs's setup: G1 points 0 and 4095, then [tau]G2.
+        "a0413c0dcafec6dbc9f47d66785cf1e8c981044f7d13cfe3e4fcbb71b5408dfde6312493cb3c1d30516cb3ca88c03654",
+        "825a6f586726c68d45f00ad0f5a4436523317939a47713f78fd4fe81cd74236fdac1b04ecd97c2d0267d6f4981d7beb1",
+        "b5bfd7dd8cdeb128843bc287230af38926187075cbfbefa81009a2ce615ac53d2914e5870cb452d2afaaab24f3499f72",
+        "185cbfee53492714734429b7b38608e23926c911cceceac9a36851477ba4c60b087041de621000edc98edada20c1def2",
+        // The two verdicts.
+        "0100",
     ));
     run_proof!(
         [

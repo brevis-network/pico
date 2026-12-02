@@ -802,7 +802,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=5b3ea7ee31b378e8c57b20ad342cbe64e157d0c6#5b3ea7ee31b378e8c57b20ad342cbe64e157d0c6"
+source = "git+https://github.com/brevis-network/bls12_381?rev=e7fa7822b1140f914ec4dee32c4adf8b842728a2#e7fa7822b1140f914ec4dee32c4adf8b842728a2"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
