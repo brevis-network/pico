@@ -56,6 +56,27 @@ pub mod thread;
 /// registered it changes only what the stage ledger records for the snapshot split.
 pub const AOT_CODEGEN_STAMP: u32 = 8;
 
+/// This build's features that a runtime-built AOT library must share with it: all of them but the
+/// global allocator's, which the library replaces with the host's, and `cuda`'s, which reach no
+/// type the emulator shares. Any other can change a layout or a function generated code reaches:
+/// the stage ledger's types are zero-sized without `stage-ledger`, for one.
+pub const AOT_LIBRARY_FEATURES: &[&str] = &[
+    #[cfg(feature = "mmap-memory")]
+    "mmap-memory",
+    #[cfg(feature = "bigint-rug")]
+    "bigint-rug",
+    #[cfg(feature = "test-utils")]
+    "test-utils",
+    #[cfg(feature = "stage-ledger")]
+    "stage-ledger",
+    #[cfg(feature = "multi-field-transcript")]
+    "multi-field-transcript",
+    #[cfg(feature = "two-round-chunks")]
+    "two-round-chunks",
+    #[cfg(feature = "soundness-bchks25-optimized")]
+    "soundness-bchks25-optimized",
+];
+
 #[cfg(feature = "tcmalloc")]
 #[global_allocator]
 static GLOBAL: tcmalloc::TCMalloc = tcmalloc::TCMalloc;

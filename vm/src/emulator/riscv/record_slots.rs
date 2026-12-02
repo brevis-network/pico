@@ -34,13 +34,17 @@
 use std::{
     num::NonZeroUsize,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering},
         Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
 
-use super::history_arena::{HistoryArena, HistoryCapacity, SlotLayout, SpillPolicy, ROW_SHAPES};
+use super::{
+    event_types::RvChunk,
+    history::ExecutionHistory,
+    history_arena::{HistoryArena, HistoryCapacity, SlotLayout, SpillPolicy, ROW_SHAPES},
+};
 
 /// The variable that sets the slot count.
 pub const SLOTS_VAR: &str = "MLE_HISTORY_SLOTS";
@@ -219,6 +223,41 @@ pub(crate) fn history_arena() -> Option<&'static HistoryArena> {
         let count = record_slots_from_env().unwrap_or_else(|e| panic!("{e}"));
         pin(count.get())
     }))
+}
+
+/// Where [`take_history_slot`] goes: null for [`take_history_slot_here`], else a
+/// `fn(RvChunk) -> Option<ExecutionHistory>` that [`route_history_slots`] set.
+static TAKE_ROUTE: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+
+/// A slot for the history of `chunk`, about to take its first write, in the calling thread's turn
+/// when it has one. `None` leaves the history on the heap: the process is not bounded, or the run
+/// has failed while it waited.
+///
+/// A runtime-loaded AOT library holds its own copy of this crate, whose arena and turn are not the
+/// host's; it routes this to the host's [`take_history_slot_here`] ([`route_history_slots`]).
+pub fn take_history_slot(chunk: RvChunk) -> Option<ExecutionHistory> {
+    let route = TAKE_ROUTE.load(Ordering::Acquire);
+    if route.is_null() {
+        take_history_slot_here(chunk)
+    } else {
+        // SAFETY: only `route_history_slots` stores a non-null value, a function of this type.
+        let route: fn(RvChunk) -> Option<ExecutionHistory> = unsafe { std::mem::transmute(route) };
+        route(chunk)
+    }
+}
+
+/// [`take_history_slot`] on this copy of the crate's own arena and turn.
+pub fn take_history_slot_here(chunk: RvChunk) -> Option<ExecutionHistory> {
+    let arena = history_arena()?;
+    super::history_arena::order::with_turn(|turn| match turn {
+        Some(turn) => arena.take_in_turn(chunk, turn),
+        None => Some(arena.take(chunk)),
+    })
+}
+
+/// Sends every later [`take_history_slot`] in this copy of the crate to `route`.
+pub fn route_history_slots(route: fn(RvChunk) -> Option<ExecutionHistory>) {
+    TAKE_ROUTE.store(route as *mut (), Ordering::Release);
 }
 
 /// How the slots were used over a stretch of a process, for its log.

@@ -50,6 +50,7 @@ use pico_vm::{
 };
 #[cfg(feature = "aot")]
 use {
+    crate::AotLibrary,
     pico_aot_runtime::AotProgram,
     sha2::{Digest, Sha256},
 };
@@ -265,7 +266,7 @@ pub struct ProverBuilder {
     vk_map: Option<VkMapSource>,
     trusted_vk_root: Option<[u32; 8]>,
     #[cfg(feature = "aot")]
-    aot: Option<&'static AotProgram>,
+    aot: Option<AotCode>,
     #[cfg(feature = "aot")]
     replay_workers: ReplayWorkers,
     emulation_workers: Option<NonZeroUsize>,
@@ -279,6 +280,65 @@ pub struct ProverBuilder {
     /// executes many inputs, and a large ELF takes a noticeable share of each run to decode and
     /// hash.
     pure_program: OnceLock<(Arc<Program>, [u8; 32])>,
+}
+
+/// The AOT code a builder emulates with: linked into the binary, or loaded at run time.
+#[cfg(feature = "aot")]
+#[derive(Clone, Copy, Debug)]
+enum AotCode {
+    Linked(&'static AotProgram),
+    Loaded(&'static AotLibrary),
+}
+
+#[cfg(feature = "aot")]
+impl AotCode {
+    fn program(self) -> &'static AotProgram {
+        match self {
+            Self::Linked(program) => program,
+            Self::Loaded(library) => library.program(),
+        }
+    }
+}
+
+/// How the AOT program a prover emulates with is registered: for good, when the prover was built,
+/// or for each run, so another guest's program can take the process's AOT slot between runs.
+#[derive(Clone, Copy, Debug)]
+enum AotRegistration {
+    /// Nothing, or a program registered for the life of the process.
+    Fixed,
+    /// Activated for each run: a loaded library's program, or `None` for the interpreted runtime.
+    #[cfg(any(feature = "aot", feature = "cuda"))]
+    PerRun(Option<&'static pico_aot_runtime::AotProgram>),
+}
+
+impl AotRegistration {
+    /// What keeps the program in place for one run: a lease, for a program activated per run.
+    fn lease(self) -> Result<Option<pico_aot_runtime::AotLease>, ProveError> {
+        match self {
+            Self::Fixed => Ok(None),
+            #[cfg(any(feature = "aot", feature = "cuda"))]
+            Self::PerRun(program) => program
+                .map_or_else(
+                    pico_aot_runtime::activate_interpreted,
+                    pico_aot_runtime::activate,
+                )
+                .map(Some)
+                .map_err(ProveError::AotRegistration),
+        }
+    }
+
+    /// Whether the process can take the program, checked when the prover is set up rather than at
+    /// its first run. Another guest's run in flight ([`AotError::Busy`]) is no refusal: it ends,
+    /// and each run takes its own lease.
+    ///
+    /// [`AotError::Busy`]: pico_aot_runtime::AotError::Busy
+    #[cfg(any(feature = "aot", feature = "cuda"))]
+    fn check(self) -> Result<(), ProveError> {
+        match self.lease() {
+            Err(ProveError::AotRegistration(pico_aot_runtime::AotError::Busy { .. })) => Ok(()),
+            result => result.map(drop),
+        }
+    }
 }
 
 impl ProverBuilder {
@@ -402,10 +462,10 @@ impl ProverBuilder {
     /// generated from another ELF ([`ProveError::AotElfMismatch`]), and a program the process
     /// cannot register ([`ProveError::AotRegistration`]). [`Self::execute_chunked`] checks the same.
     ///
-    /// **One AOT program per process.** The registry is process-wide and keeps the first program
-    /// a `build` or an `execute` registers, so a builder given a different one is refused for as
-    /// long as the process lives. A server proving several guests with AOT runs one process per
-    /// guest.
+    /// **One linked AOT program per process.** The registry is process-wide and keeps the first
+    /// program a `build` or an `execute` registers, so a builder given a different one is refused
+    /// for as long as the process lives. A server proving several guests loads each one's library
+    /// at run time instead ([`Self::aot_library`]).
     ///
     /// **Prover-side only.** The AOT code produces the witness and nothing else: the circuits, the
     /// verifier and the [`ProgramId`] are the interpreter's, so a proof made with it verifies
@@ -413,7 +473,21 @@ impl ProverBuilder {
     /// output binding refuses.
     #[cfg(feature = "aot")]
     pub fn aot(mut self, program: &'static AotProgram) -> Self {
-        self.aot = Some(program);
+        self.aot = Some(AotCode::Linked(program));
+        self
+    }
+
+    /// [`Self::aot`] with the program of a library loaded at run time ([`AotLibrary::load`], built
+    /// by `build_aot_library`), for a host that receives the ELF only then.
+    ///
+    /// Checked as [`Self::aot`] is. Unlike a linked program, it is registered for each run rather
+    /// than for the life of the process: the prover takes the process's AOT slot while a prove or
+    /// an emulation runs, so a process can prove one guest's library after another's. Runs of two
+    /// guests at the same time are refused ([`ProveError::AotRegistration`]), as is a library after
+    /// a linked program. [`Self::aot_workers`] replays on its recording entry point.
+    #[cfg(feature = "aot")]
+    pub fn aot_library(mut self, library: &'static AotLibrary) -> Self {
+        self.aot = Some(AotCode::Loaded(library));
         self
     }
 
@@ -464,11 +538,13 @@ impl ProverBuilder {
     /// time. It changes how records are made, not what is proved. [`Self::serial_emulation`]
     /// overrides it.
     ///
-    /// The runtime, like an [`Self::aot`] program, is registered once per process, whichever
-    /// comes first, by `build`, `execute` or `estimate_cost`: after a default builder, a builder
-    /// with [`Self::aot`] is refused ([`ProveError::AotRegistration`]), and after one with
-    /// [`Self::aot`], a default builder is refused the same way; `interpreted_aot_runtime(false)`
-    /// registers nothing and works after either.
+    /// The runtime takes the process's AOT slot for each run, as a loaded library's program does
+    /// (`aot_library`), so either may follow the other between runs. An [`Self::aot`] program
+    /// takes the slot for the life of the process instead: after a default builder's `build`,
+    /// `execute` or `estimate_cost`, a builder with [`Self::aot`] is refused
+    /// ([`ProveError::AotRegistration`]), and after one with [`Self::aot`], a default builder is
+    /// refused the same way; `interpreted_aot_runtime(false)` registers nothing and works after
+    /// either.
     #[cfg(feature = "cuda")]
     pub fn interpreted_aot_runtime(mut self, on: bool) -> Self {
         self.interpreted_aot_runtime = on;
@@ -566,7 +642,8 @@ impl ProverBuilder {
     /// read, since a whitelist prover closes its chunks while a row of the core ladder holds them
     /// (`EmulatorOpts::ladder_fit`).
     pub fn execute_chunked(&self, stdin: Stdin) -> Result<Execution, ProveError> {
-        let (program, opts, path) = self.emulation_setup()?;
+        let (program, opts, path, registration) = self.emulation_setup()?;
+        let _lease = registration.lease()?;
         execute_program(program, opts, path, stdin)
     }
 
@@ -579,26 +656,29 @@ impl ProverBuilder {
     /// The emulation behind [`Self::execute_chunked`] and [`Self::estimate_cost`], with the options
     /// [`Self::build`] would give the prover.
     fn emulate(&self, stdin: Stdin) -> Result<Emulation, ProveError> {
-        let (program, opts, path) = self.emulation_setup()?;
+        let (program, opts, path, registration) = self.emulation_setup()?;
+        let _lease = registration.lease()?;
         emulate_program(program, opts, path, stdin)
     }
 
     /// What an emulation of [`Self::execute_chunked`] or [`Self::emulate`] runs with.
-    fn emulation_setup(&self) -> Result<(Arc<Program>, EmulatorOpts, EmulationPath), ProveError> {
+    fn emulation_setup(
+        &self,
+    ) -> Result<(Arc<Program>, EmulatorOpts, EmulationPath, AotRegistration), ProveError> {
         #[cfg(feature = "cuda")]
         check_host_mem_setting()?;
         let chunk_size = self.resolved_chunk_size()?;
         let opts = emulator_opts(chunk_size).with_ladder_fit(self.verify_keys);
         let path = self.resolved_emulation(chunk_size)?;
         let program = compile(&self.elf)?;
-        self.register_aot()?;
+        let registration = self.register_aot()?;
         // The tier latches on first read, so a whitelist builder that emulates before `build`
         // must pick the cards' tier here, not lock in the default.
         #[cfg(feature = "cuda")]
         if self.verify_keys {
             latch_gpu_memory_tier()?;
         }
-        Ok((program, opts, path))
+        Ok((program, opts, path, registration))
     }
 
     /// Keygen the RISC-V air set and check the options against each other.
@@ -726,9 +806,10 @@ impl ProverBuilder {
         });
 
         // Last, because it is the one step with an effect that outlives this builder.
-        self.register_aot()?;
+        let aot_registration = self.register_aot()?;
 
         Ok(Prover {
+            aot_registration,
             pure: self.pure.clone(),
             elf_sha256: elf_sha256(&self.elf),
             program,
@@ -909,7 +990,7 @@ impl ProverBuilder {
         .map_err(|e| ProveError::InconsistentOptions(e.to_string()))?;
 
         #[cfg(feature = "aot")]
-        if let Some(program) = self.aot {
+        if let Some(program) = self.aot.map(AotCode::program) {
             if program.is_stub() {
                 return Err(ProveError::AotNotGenerated);
             }
@@ -939,17 +1020,30 @@ impl ProverBuilder {
     }
 
     /// Registers the AOT program, or in a `cuda` build the interpreted runtime, for the process:
-    /// what the pipeline's snapshot thread will run.
-    fn register_aot(&self) -> Result<(), ProveError> {
+    /// what the pipeline's snapshot thread will run. A linked program is registered for good; a
+    /// loaded library's program and the interpreted runtime are checked here, so a refusal surfaces
+    /// now ([`AotRegistration::check`]), and leased for each run ([`AotRegistration::lease`]).
+    fn register_aot(&self) -> Result<AotRegistration, ProveError> {
         #[cfg(feature = "aot")]
-        if let Some(program) = self.aot {
-            return pico_aot_runtime::register(program).map_err(ProveError::AotRegistration);
+        match self.aot {
+            Some(AotCode::Linked(program)) => {
+                pico_aot_runtime::register(program).map_err(ProveError::AotRegistration)?;
+                return Ok(AotRegistration::Fixed);
+            }
+            Some(AotCode::Loaded(library)) => {
+                let registration = AotRegistration::PerRun(Some(library.program()));
+                registration.check()?;
+                return Ok(registration);
+            }
+            None => {}
         }
         #[cfg(feature = "cuda")]
         if self.interpreted_aot_runtime && !self.serial_emulation {
-            pico_aot_runtime::register_interpreted().map_err(ProveError::AotRegistration)?;
+            let registration = AotRegistration::PerRun(None);
+            registration.check()?;
+            return Ok(registration);
         }
-        Ok(())
+        Ok(AotRegistration::Fixed)
     }
 }
 
@@ -1230,6 +1324,8 @@ pub(crate) fn emulator_opts(chunk_size: u32) -> EmulatorOpts {
 /// to a fixed number of keys per machine, so a second `prove` whose shapes repeat pays neither cost
 /// again, which is why the proving methods take `&mut self`.
 pub struct Prover {
+    /// How its AOT program is registered; a per-run one is leased for each emulation.
+    aot_registration: AotRegistration,
     program: Arc<Program>,
     pure: PureOptions,
     elf_sha256: [u8; 32],
@@ -1382,6 +1478,58 @@ impl Prover {
         )
     }
 
+    /// Emulates later runs with `library`'s program on the snapshot thread, and on the replay
+    /// workers too when `replay_workers` is set: [`ProverBuilder::aot_library`] (with
+    /// [`ProverBuilder::aot_workers`]) for a prover already built, so a host can load the library
+    /// after keygen without keygenning again. The records, and so the proofs, are the ones the
+    /// interpreters make.
+    ///
+    /// Refused, leaving the prover as it was: a library generated from another ELF
+    /// ([`ProveError::AotElfMismatch`]), a prover that emulates serially, and a library the
+    /// process cannot take ([`ProveError::AotRegistration`]), such as after a linked program.
+    #[cfg(feature = "aot")]
+    pub fn use_aot_library(
+        &mut self,
+        library: &'static AotLibrary,
+        replay_workers: bool,
+    ) -> Result<(), ProveError> {
+        if library.elf_sha256() != self.elf_sha256 {
+            return Err(ProveError::AotElfMismatch {
+                generated_from: library.elf_sha256(),
+                elf: self.elf_sha256,
+            });
+        }
+        let EmulationPath::Pipeline { workers, .. } = self.emulation else {
+            return Err(ProveError::InconsistentOptions(
+                "an AOT library was given to a prover built with serial_emulation(); only the \
+                 snapshot pipeline runs AOT code"
+                    .into(),
+            ));
+        };
+        let snapshot_main = SnapshotMainMode::Aot;
+        check_pipeline_ahead(
+            workers,
+            &EmulatorOpts {
+                snapshot_main,
+                ..self.opts
+            },
+        )
+        .map_err(|e| ProveError::InconsistentOptions(e.to_string()))?;
+        let registration = AotRegistration::PerRun(Some(library.program()));
+        registration.check()?;
+        self.emulation = EmulationPath::Pipeline {
+            workers,
+            snapshot_main,
+            replay_workers: if replay_workers {
+                ReplayWorkers::Aot
+            } else {
+                ReplayWorkers::Interpreter
+            },
+        };
+        self.aot_registration = registration;
+        Ok(())
+    }
+
     /// [`ProverBuilder::execute`] with this prover's program and pure-execution options.
     pub fn execute(&self, stdin: Stdin) -> Result<PureExecution, ProveError> {
         check_stdin(&stdin)?;
@@ -1400,6 +1548,7 @@ impl Prover {
 
     /// Emulate without proving. [`ProverBuilder::execute_chunked`] does the same without keygen.
     pub fn execute_chunked(&self, stdin: Stdin) -> Result<Execution, ProveError> {
+        let _lease = self.aot_registration.lease()?;
         execute_program(self.program.clone(), self.opts, self.emulation, stdin)
     }
 
@@ -1528,6 +1677,8 @@ impl Prover {
     }
 
     pub(crate) fn emulate(&self, stdin: Stdin) -> Result<Emulation, ProveError> {
+        // The records are all made by the time it returns.
+        let _lease = self.aot_registration.lease()?;
         emulate_program(self.program.clone(), self.opts, self.emulation, stdin)
     }
 
@@ -2015,6 +2166,8 @@ impl Prover {
                 Some(Arc::clone(&self.riscv))
             },
         };
+        // Emulation runs alongside the cards, for the whole call.
+        let _lease = self.aot_registration.lease()?;
         let out = distributed_vm::mle::embed::prove(program, stdin.into_emulator_stdin())
             .map_err(ProveError::from_embed)?;
 

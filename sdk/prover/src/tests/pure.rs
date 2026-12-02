@@ -348,7 +348,7 @@ fn pure_aot_library_agrees_with_chunked() {
 fn concurrent_builders_of_one_key_share_one_build() {
     use std::{fs, path::PathBuf};
 
-    use crate::{build_pure_library, pure::CARGO_RUNS, PureBuildOptions, PureLibrary};
+    use crate::{build_pure_library, library_build::CARGO_RUNS, PureBuildOptions, PureLibrary};
 
     let cache = super::fixture::scratch_dir("pure-concurrent");
     let paths: Vec<PathBuf> = std::thread::scope(|scope| {

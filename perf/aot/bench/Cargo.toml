@@ -7,9 +7,9 @@ publish = false
 
 [dependencies]
 pico-vm = { path = "../../../vm", features = ["aot-emulator"] }
-pico-aot-runtime = { path = "../../../aot-runtime" }
+pico-aot-runtime = { path = "../../../aot-runtime", features = ["loader"] }
 pico-aot-dispatch = { path = "../../../aot-generated" }
-pico-prover = { path = "../../../sdk/prover", features = ["aot"] }
+pico-prover = { path = "../../../sdk/prover", features = ["aot", "aot-build"] }
 # For `init_logger`, so the prover logs as it does under `cargo pico`.
 pico-sdk = { path = "../../../sdk/sdk" }
 bincode = "1.3"
