@@ -347,9 +347,45 @@ pub const fn layout_fingerprint() -> u64 {
     hash
 }
 
+/// An entry point of a program; see [`AotProgram::run`].
+type Entry = fn(&mut AotEmulatorCore) -> Result<(), String>;
+
+/// `program` with `run` and `run_record`, the library's [`contain`]ed wrappers of its entry points,
+/// in their place; a program without a recording entry point keeps none.
+#[doc(hidden)]
+pub const fn contained(program: &AotProgram, run: Entry, run_record: Entry) -> AotProgram {
+    AotProgram {
+        run,
+        run_record: match program.run_record {
+            Some(_) => Some(run_record),
+            None => None,
+        },
+        ..*program
+    }
+}
+
+/// Runs `entry` on `emu`, with a panic in it returned as an error. A panic unwinding out of the
+/// library is foreign to the host's std, which aborts the process on it. After a panic `emu` is
+/// left mid-run, so the error ends the run.
+#[doc(hidden)]
+pub fn contain(
+    emu: &mut AotEmulatorCore,
+    entry: impl FnOnce(&mut AotEmulatorCore) -> Result<(), String>,
+) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry(emu))).unwrap_or_else(|panic| {
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a non-string payload");
+        Err(format!("the AOT library panicked: {message}"))
+    })
+}
+
 /// Exports `$program`, a `&'static AotProgram` path such as `pico_aot_dispatch::AOT`, as a
-/// runtime-loadable library: the descriptor under [`LIBRARY_ENTRY`], and the host's allocator as
-/// the library's global allocator. For the root of a `cdylib` crate, once.
+/// runtime-loadable library: the descriptor under [`LIBRARY_ENTRY`], with the program's entry
+/// points [`contain`]ed so a panic in them reaches the host as an error, and the host's allocator
+/// as the library's global allocator. For the root of a `cdylib` crate, once.
 #[macro_export]
 macro_rules! export_library {
     ($program:path) => {
@@ -357,8 +393,22 @@ macro_rules! export_library {
         static __PICO_AOT_HOST_ALLOCATOR: $crate::library::HostAllocator =
             $crate::library::HostAllocator;
 
+        fn __pico_aot_run(emu: &mut $crate::AotEmulatorCore) -> Result<(), String> {
+            $crate::library::contain(emu, |emu| $program.run(emu))
+        }
+
+        fn __pico_aot_run_record(emu: &mut $crate::AotEmulatorCore) -> Result<(), String> {
+            $crate::library::contain(emu, |emu| match $program.record_entry() {
+                Some(entry) => entry(emu),
+                None => Err("the program has no recording entry point".into()),
+            })
+        }
+
+        static __PICO_AOT_PROGRAM: $crate::AotProgram =
+            $crate::library::contained(&$program, __pico_aot_run, __pico_aot_run_record);
+
         static __PICO_AOT_DESCRIPTOR: $crate::library::LibraryDescriptor =
-            $crate::library::LibraryDescriptor::new(&$program);
+            $crate::library::LibraryDescriptor::new(&__PICO_AOT_PROGRAM);
 
         /// The library's descriptor, under `pico_aot_runtime::library::LIBRARY_ENTRY`.
         #[no_mangle]
