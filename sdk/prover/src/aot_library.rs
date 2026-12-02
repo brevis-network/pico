@@ -287,9 +287,16 @@ mod build {
                 .map_err(|e| fail(format!("cannot write `{name}`: {e}")))
         };
         write("Cargo.toml", &manifest)?;
+        // Sources other than the host's (a checkout moved since the host was built) fail the
+        // build, rather than leaving a library `load` refuses in the cache.
         write(
             "lib.rs",
-            "pico_aot_runtime::export_library!(pico_aot_dispatch::AOT);\n",
+            &format!(
+                "pico_aot_runtime::export_library!(pico_aot_dispatch::AOT);\n\n\
+                 const _: () = assert!(\n    \
+                 pico_aot_runtime::library::SOURCE_FINGERPRINT == {SOURCE_FINGERPRINT:#018x},\n    \
+                 \"pico-aot-runtime is built from other Pico sources than the host's\"\n);\n"
+            ),
         )?;
         // The host's lockfile, so the library shares its dependency versions. Cargo drops the
         // entries the crates do not use.
