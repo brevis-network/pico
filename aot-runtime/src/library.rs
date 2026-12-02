@@ -112,7 +112,9 @@ pub struct HostLink {
 }
 
 impl HostLink {
-    /// This process's own: what a host hands the libraries it loads.
+    /// This process's own: what a host hands the libraries it loads. It takes the current default
+    /// dispatcher, so a `load` inside `tracing::dispatcher::with_default` makes that scoped
+    /// subscriber the library's global one for good.
     pub fn here() -> Self {
         Self {
             alloc: std::alloc::alloc,
@@ -199,6 +201,9 @@ unsafe extern "C" fn link(host: *const HostLink) {
     let _ = log::set_logger(host.logger);
     log::set_max_level(host.max_level);
     let _ = tracing::dispatcher::set_global_default(host.dispatch.clone());
+    // The library's tracing statics are fresh: rebuild its level and interest for the host's
+    // subscriber, or every event in library code stays filtered out.
+    tracing::callsite::rebuild_interest_cache();
     record_slots::route_history_slots(host.take_history_slot);
 }
 
