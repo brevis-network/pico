@@ -52,6 +52,11 @@ pico-vm = { path = "../../vm", default-features = false, features = ["rayon", "s
 # The Keccak permutation the accelerators run on the host, where there is no syscall.
 keccak = "0.1.5"
 
+[build-dependencies]
+# The build script prepares the KZG point evaluation's G2 points (`build.rs`). The same commit as
+# the dependency above.
+bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "c4ac85d7b6937be24006d80b6e900a438fba7e0a", default-features = false, features = ["groups", "pairings", "alloc"] } # pico-v3.2.1
+
 [dev-dependencies]
 # The host values the SDK's constants are checked against.
 pico-vm = { path = "../../vm", default-features = false, features = ["rayon", "strict"] }
