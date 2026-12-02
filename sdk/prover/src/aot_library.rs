@@ -183,21 +183,11 @@ mod build {
         };
         let features = library_features();
         let lockfile = options.lockfile.as_deref().unwrap_or(PICO_LOCKFILE);
-        let (toolchain, host) = host_toolchain(options.cargo.as_deref(), cache_dir, fail)?;
-        // The library shares the host's types, and two compilers may lay one out differently.
-        if toolchain != RUSTC_VERSION {
-            let first = |id: &str| id.lines().next().unwrap_or_default().to_owned();
-            return Err(fail(format!(
-                "cargo would build with {}, and this host was built with {}: run it with that \
-                 toolchain (`RUSTUP_TOOLCHAIN`, or `AotBuildOptions::cargo`)",
-                first(&toolchain),
-                first(RUSTC_VERSION)
-            )));
-        }
         // Everything a build depends on but the guest: what separates the compiled dependencies.
+        // The compiler is the host's, which a build checks, so a cache hit needs no toolchain.
         let deps_key = fnv(format!(
             "abi{LIBRARY_ABI_VERSION} layout{:016x} src{SOURCE_FINGERPRINT:016x} \
-             stamp{} {runtime} {features:?} {:?} lock{:016x} {toolchain}",
+             stamp{} {runtime} {features:?} {:?} lock{:016x} {RUSTC_VERSION}",
             layout_fingerprint(),
             AotProgram::CODEGEN_STAMP,
             options.rustflags,
@@ -215,6 +205,17 @@ mod build {
         let deps = deps_root.join(format!("{deps_key:016x}"));
         let file = library_file();
         build_cached(cache_dir, &key, &file, fail, |scratch| {
+            let (toolchain, host) = host_toolchain(options.cargo.as_deref(), cache_dir, fail)?;
+            // The library shares the host's types, and two compilers may lay one out differently.
+            if toolchain != RUSTC_VERSION {
+                let first = |id: &str| id.lines().next().unwrap_or_default().to_owned();
+                return Err(fail(format!(
+                    "cargo would build with {}, and this host was built with {}: run it with \
+                     that toolchain (`RUSTUP_TOOLCHAIN`, or `AotBuildOptions::cargo`)",
+                    first(&toolchain),
+                    first(RUSTC_VERSION)
+                )));
+            }
             generate(program, scratch, &runtime, &features, lockfile)?;
             fs::create_dir_all(&deps)
                 .map_err(|e| fail(format!("cannot create the dependency cache: {e}")))?;
