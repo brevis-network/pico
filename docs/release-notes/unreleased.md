@@ -103,7 +103,8 @@ fixtures at 30M gas.
   `bls12_381` needs. (#165)
 - The BLS12-381 G2 add and double chips fill their rows in parallel. A row takes about a third of a
   millisecond to fill, and the GPU prover fills these traces on the host as well, so a chunk of a
-  few thousand G2 doublings spent over a second on them. Field division in the emulator and in
-  trace generation takes its inverse from an extended GCD instead of `modpow(p - 2)`: about 1 µs
-  against 35–85 µs. The traces, and so the vks, are the same. On RTX 5090s, `bls12_g2msm` with
-  128 pairs proves in 61 s on one card where it took 160 s, and in 45 s on four where it took 77 s.
+  few thousand G2 doublings spent over a second on them. Field division in the G2 precompiles'
+  emulation, and in the trace generation of every chip that divides, takes its inverse from an
+  extended GCD instead of `modpow(p - 2)`: about 1 µs against 35–85 µs. The traces, and so the
+  vks, are the same. On RTX 5090s, `bls12_g2msm` with 128 pairs proves in 61 s on one card where it
+  took 160 s, and in 45 s on four where it took 77 s.
