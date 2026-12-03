@@ -127,7 +127,10 @@ libc = { version = "0.2", optional = true }
 [features]
 default = ["rayon", "strict", "multi-field-transcript"]
 bigint-rug = ["rug"] # curves
-tcmalloc = ["dep:tcmalloc", "dep:libc"]
+# tcmalloc's `calloc` writes every page of a large zeroed allocation, where the system allocator
+# maps fresh zero pages, so with it the emulator's memories would be resident in full from the
+# start. `mmap-memory` maps them instead, and comes with it.
+tcmalloc = ["dep:tcmalloc", "dep:libc", "mmap-memory"]
 jemalloc = ["dep:tikv-jemallocator"]
 rayon = ["dep:rayon", "dep:rayon-scan", "p3-maybe-rayon/parallel", "parallel"]
 strict = []
