@@ -81,3 +81,65 @@ pub fn hook_secp256k1_glv(buf: &[u8]) -> Vec<Vec<u8>> {
 fn round_div(a: BigInt, b: &BigInt) -> BigInt {
     (2 * a + b) / (2 * b)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the doc of [`LATTICE`] says of the basis, and the bound the width of the answer rests
+    /// on.
+    #[test]
+    fn the_basis_is_the_euclidean_one() {
+        let Lattice {
+            n,
+            a1,
+            minus_b1,
+            a2,
+            b2,
+        } = &*LATTICE;
+        let lambda = BigInt::parse_bytes(
+            b"5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
+            16,
+        )
+        .unwrap();
+
+        // Remainders of the Euclidean algorithm on `n` and `lambda`, each beside its coefficient
+        // of `lambda`: `r = s * n + t * lambda`, so `(r, -t)` is in the lattice. Down to the
+        // first remainder below the square root of `n`, and one more.
+        let mut rows = vec![(n.clone(), BigInt::from(0)), (lambda, BigInt::from(1))];
+        loop {
+            let [.., (r0, t0), (r1, t1)] = &rows[..] else {
+                unreachable!()
+            };
+            let below = r1 * r1 < *n;
+            let quotient = r0 / r1;
+            let next = (r0 - &quotient * r1, t0 - &quotient * t1);
+            rows.push(next);
+            if below {
+                break;
+            }
+        }
+        let [.., (r_l, t_l), (r_l1, t_l1), (r_l2, t_l2)] = &rows[..] else {
+            unreachable!()
+        };
+        let norm = |a: &BigInt, b: &BigInt| a * a + b * b;
+        let (shorter_r, shorter_t) = if norm(r_l, t_l) <= norm(r_l2, t_l2) {
+            (r_l, t_l)
+        } else {
+            (r_l2, t_l2)
+        };
+
+        // `(a1, b1)` is `(r, -t)` of the first row below the square root, and `(a2, b2)` that of
+        // the shorter of its two neighbours.
+        assert_eq!((a1, minus_b1), (r_l1, t_l1));
+        assert_eq!((a2, b2), (shorter_r, &-shorter_t));
+        for positive in [a1, minus_b1, a2, b2] {
+            assert_eq!(positive.sign(), Sign::Plus);
+        }
+        assert_eq!(a1 * b2 + a2 * minus_b1, *n);
+
+        // `|k1| <= (a1 + a2) / 2` and `|k2| <= (-b1 + b2) / 2`: both fit the bytes of a half.
+        let twice_the_width = BigInt::from(1) << (8 * HALF_LEN + 1);
+        assert!(a1 + a2 < twice_the_width && minus_b1 + b2 < twice_the_width);
+    }
+}

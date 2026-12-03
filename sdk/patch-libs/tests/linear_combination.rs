@@ -180,13 +180,12 @@ fn rounded(a: &BigInt, b: &BigInt) -> BigInt {
     }
 }
 
-/// A split of `k`: 33 bytes, the signs and then `|k1|` and `|k2|` in 16 bytes each, with
-/// `k1 + k2 * lambda = k` modulo the order.
-fn split(k: &BigUint) -> Vec<u8> {
+/// A basis of the lattice of the pairs `(a, b)` with `a + b * lambda = 0` modulo the order: the
+/// one the extended Euclidean algorithm on the order and `lambda` gives.
+fn basis() -> [(BigInt, BigInt); 2] {
     let n = BigInt::from(secp256k1().n);
-    // Remainders of the Euclidean algorithm on `n` and `lambda`, each beside its coefficient of
-    // `lambda`: `r = s * n + t * lambda`, so `(r, -t)` is in the lattice of the pairs `(a, b)`
-    // with `a + b * lambda = 0` modulo `n`.
+    // Remainders of the algorithm, each beside its coefficient of `lambda`:
+    // `r = s * n + t * lambda`, so `(r, -t)` is in the lattice.
     let mut rows = vec![
         (n.clone(), BigInt::ZERO),
         (BigInt::from(lambda()), BigInt::from(1)),
@@ -208,14 +207,19 @@ fn split(k: &BigUint) -> Vec<u8> {
     let [.., (r_l, t_l), (r_l1, t_l1), (r_l2, t_l2)] = &rows[..] else {
         unreachable!()
     };
-    let (a1, b1) = (r_l1.clone(), -t_l1);
     let norm = |a: &BigInt, b: &BigInt| a * a + b * b;
-    let (a2, b2) = if norm(r_l, t_l) <= norm(r_l2, t_l2) {
+    let second = if norm(r_l, t_l) <= norm(r_l2, t_l2) {
         (r_l.clone(), -t_l)
     } else {
         (r_l2.clone(), -t_l2)
     };
-    // `(k, 0)` against that basis, rounded.
+    [(r_l1.clone(), -t_l1), second]
+}
+
+/// The split of `k` nearest to zero: `(k, 0)` against the basis, rounded.
+fn nearest_split(k: &BigUint) -> (BigInt, BigInt) {
+    let n = BigInt::from(secp256k1().n);
+    let [(a1, b1), (a2, b2)] = basis();
     let determinant = &a1 * &b2 - &a2 * &b1;
     assert!(determinant == n || determinant == -&n);
     let sign = if determinant.sign() == Sign::Minus {
@@ -226,27 +230,68 @@ fn split(k: &BigUint) -> Vec<u8> {
     let k = BigInt::from(k.clone());
     let c1 = rounded(&(sign * &b2 * &k), &n);
     let c2 = rounded(&(-sign * &b1 * &k), &n);
-    let k1 = &k - &c1 * &a1 - &c2 * &a2;
-    let k2 = -&c1 * &b1 - &c2 * &b2;
+    (&k - &c1 * &a1 - &c2 * &a2, -&c1 * &b1 - &c2 * &b2)
+}
 
+/// Whether both halves fit the 16 bytes an answer gives each.
+fn fits((k1, k2): &(BigInt, BigInt)) -> bool {
+    k1.bits() <= 128 && k2.bits() <= 128
+}
+
+/// The answer for a split: 33 bytes, the signs and then `|k1|` and `|k2|` in 16 bytes each.
+fn answer(halves: &(BigInt, BigInt)) -> Vec<u8> {
+    assert!(fits(halves), "a half longer than 128 bits");
+    let (k1, k2) = halves;
     let mut answer =
         vec![u8::from(k1.sign() == Sign::Minus) | u8::from(k2.sign() == Sign::Minus) << 1];
     for half in [k1, k2] {
         let bytes = half.magnitude().to_bytes_be();
-        assert!(bytes.len() <= 16, "a half longer than 128 bits");
         answer.extend(std::iter::repeat_n(0, 16 - bytes.len()));
         answer.extend(bytes);
     }
     answer
 }
 
+/// A split of `k` that fits an answer and is not the nearest one, when there is one: the nearest
+/// moved by a vector of the lattice.
+fn another_split(k: &BigUint) -> Option<(BigInt, BigInt)> {
+    let nearest = nearest_split(k);
+    let [(a1, b1), (a2, b2)] = basis();
+    let moves = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+    ];
+    moves
+        .into_iter()
+        .map(|(i, j)| {
+            (
+                &nearest.0 + i * &a1 + j * &a2,
+                &nearest.1 + i * &b1 + j * &b2,
+            )
+        })
+        .find(fits)
+}
+
+/// A host that answers with the split nearest to zero, as the hook does.
 fn honest_host(request: &[u8]) -> Vec<u8> {
-    split(&BigUint::from_bytes_be(request))
+    answer(&nearest_split(&BigUint::from_bytes_be(request)))
+}
+
+/// A host that answers with a split of the scalar other than the nearest, where one fits.
+fn host_of_another_split(request: &[u8]) -> Vec<u8> {
+    let k = BigUint::from_bytes_be(request);
+    answer(&another_split(&k).unwrap_or_else(|| nearest_split(&k)))
 }
 
 /// A host that answers every request with the split of the next scalar.
 fn host_of_another_scalar(request: &[u8]) -> Vec<u8> {
-    split(&(BigUint::from_bytes_be(request) + 1u8))
+    answer(&nearest_split(&(BigUint::from_bytes_be(request) + 1u8)))
 }
 
 // The syscalls. A check that fails in one of them aborts the test binary with its message.
@@ -399,10 +444,21 @@ unsafe extern "C" fn syscall_hint_read_new(ptr: *mut u8, len: usize) {
 
 // The tests.
 
-/// Scalars at the edges, some with zero digits, some at the edges of the split of secp256k1 and
-/// four whose halves there are both non-zero with every pair of signs, and two that are not
-/// below the order.
+/// Four scalars whose halves in the split of secp256k1 are both non-zero, one for each pair of
+/// signs: both positive, the first negative, the second negative, both negative.
+fn split_scalars() -> [BigUint; 4] {
+    [
+        hex("a1865506aadbf8319b25f81fcec1496e2769e927e4bf156405372ef440e5c51e"),
+        hex("017f9ee6725ed09d3a0562d56abd685a48f165d57b00c7f4781ef86f5c8cc1ab"),
+        hex("38f12d92a28f17d83ce44e27424458b6b6043106a85f68b6daa8b2a668d605d4"),
+        hex("fc45228f4bd571b0b41b5669a0729b23994395a774f0147f76f87a640701ad82"),
+    ]
+}
+
+/// Scalars at the edges, some with zero digits, some at the edges of the split of secp256k1, the
+/// four of [`split_scalars`], and two that are not below the order.
 fn scalars(n: &BigUint) -> Vec<BigUint> {
+    let [both, first, second, neither] = split_scalars();
     vec![
         BigUint::ZERO,
         BigUint::from(1u8),
@@ -415,10 +471,10 @@ fn scalars(n: &BigUint) -> Vec<BigUint> {
         BigUint::from(1u8) << 128,
         BigUint::from(1u8) << 255,
         hex("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"),
-        hex("a1865506aadbf8319b25f81fcec1496e2769e927e4bf156405372ef440e5c51e"),
-        hex("017f9ee6725ed09d3a0562d56abd685a48f165d57b00c7f4781ef86f5c8cc1ab"),
-        hex("38f12d92a28f17d83ce44e27424458b6b6043106a85f68b6daa8b2a668d605d4"),
-        hex("fc45228f4bd571b0b41b5669a0729b23994395a774f0147f76f87a640701ad82"),
+        both,
+        first,
+        second,
+        neither,
         n.clone(),
         (BigUint::from(1u8) << 256) - 1u8,
     ]
@@ -462,9 +518,8 @@ fn whole(_: &Curve, _: &BigUint, _: &BigUint, generators: usize, calls: Calls, b
 
 /// On secp256k1, two scalars below the order are split: the host is asked twice, and the loop
 /// stays within the 279 curve operations of two split scalars, less the generator's tables. That
-/// is not always fewer than
-/// the loop that takes them whole makes: a scalar such as 2^128 has one digit that is not zero
-/// and two halves that have many. Other scalars are taken whole.
+/// is not always fewer than the loop that takes them whole makes: a scalar such as 2^128 has one
+/// digit that is not zero and two halves that have many. Other scalars are taken whole.
 fn split_below_the_order(
     curve: &Curve,
     k: &BigUint,
@@ -475,8 +530,6 @@ fn split_below_the_order(
 ) {
     if *k < curve.n && *l < curve.n {
         assert_eq!(calls.requests, 2);
-        // The generator's tables are constants: a doubling and thirteen additions fewer for each
-        // side it is on.
         assert!(
             calls.curve <= 279 - 14 * generators,
             "{} curve operations",
@@ -549,8 +602,8 @@ fn the_generator_brings_its_tables_to_the_split() {
     let g = Some(coordinates(&Secp256k1Point::GENERATOR));
     let two_g = curve.mul(&BigUint::from(2u8), &g);
     let a = curve.mul(&hex("123456789abcdef1fedcba9876543210"), &g);
-    let scalars = scalars(&curve.n);
-    for (k, l) in [(&scalars[11], &scalars[13]), (&scalars[14], &scalars[12])] {
+    let [both, first, second, neither] = split_scalars();
+    for (k, l) in [(&both, &second), (&neither, &first)] {
         let calls = |first: &Point, second: &Point| {
             take_calls();
             let sum = Secp256k1Point::linear_combination(
@@ -592,8 +645,7 @@ fn limbs_off_the_curve_take_the_scalars_whole() {
     let on: Secp256k1Point = to_guest(&curve.mul(&BigUint::from(2u8), &Some(g.clone())));
     let moved = Secp256k1Point::new(point_limbs(&(&g.0 + 1u8, g.1.clone())));
     let exchanged = Secp256k1Point::new(point_limbs(&(g.1.clone(), g.0.clone())));
-    let scalars = scalars(&curve.n);
-    let (k, l) = (&scalars[11], &scalars[14]);
+    let [k, _, _, l] = &split_scalars();
     for (a, b) in [(moved, on), (on, moved), (exchanged, moved)] {
         take_calls();
         let sum = Secp256k1Point::linear_combination(&be32(k), a, &be32(l), b);
@@ -609,14 +661,14 @@ fn limbs_off_the_curve_take_the_scalars_whole() {
 
 /// Limbs one bit away from the generator's, in each of the eight limbs in turn, are not the
 /// generator: the entry that takes bytes builds their table as the entry that takes bits does,
-/// so the two make the same curve calls and give the same point. Such limbs are off the curve,
-/// and the host is asked nothing.
+/// so the two make the same curve calls and give the same point. The scalars are ones secp256k1
+/// would split, and such limbs are off the curve: the host is asked nothing.
 fn one_bit_from_the_generator_is_not_the_generator<P: AffinePoint<8>>(curve: &Curve) {
     #[allow(deprecated)]
     let generator = P::GENERATOR;
     let g = Some(coordinates(&generator));
     let other: P = to_guest(&curve.mul(&hex("123456789abcdef1fedcba9876543210"), &g));
-    let bits = |byte: u8| (0..8).map(|i| (byte >> i) & 1 == 1).collect::<Vec<_>>();
+    let [k, _, l, _] = &split_scalars();
 
     for limb in 0..8 {
         let mut limbs = generator;
@@ -630,9 +682,9 @@ fn one_bit_from_the_generator_is_not_the_generator<P: AffinePoint<8>>(curve: &Cu
             };
 
             take_calls();
-            let by_bytes = P::linear_combination(&[0x21], a.clone(), &[0x43], b.clone());
+            let by_bytes = P::linear_combination(&be32(k), a.clone(), &be32(l), b.clone());
             let calls = take_calls();
-            let by_bits = P::multi_scalar_multiplication(&bits(0x21), a, &bits(0x43), b);
+            let by_bits = P::multi_scalar_multiplication(&bits_le(k), a, &bits_le(l), b);
             let bit_calls = take_calls();
 
             assert_eq!(calls.requests, 0, "limb {limb}");
@@ -648,14 +700,39 @@ fn every_limb_of_the_generator_counts() {
     one_bit_from_the_generator_is_not_the_generator::<Secp256r1Point>(&secp256r1());
 }
 
+/// The split is the host's to choose. With a split other than the nearest, which most scalars
+/// have within the width of an answer, the entries still agree with the group, on the same pairs
+/// of points and scalars and within the same counts.
+#[test]
+fn another_split_of_a_scalar_gives_the_same_product() {
+    let n = secp256k1().n;
+    let with_another = scalars(&n)
+        .iter()
+        .filter(|k| **k < n && another_split(k).is_some())
+        .count();
+    assert!(
+        with_another >= 12,
+        "{with_another} scalars have another split"
+    );
+    for k in split_scalars() {
+        let (k1, k2) = another_split(&k).unwrap();
+        assert_ne!((&k1, &k2), (&nearest_split(&k).0, &nearest_split(&k).1));
+        let sum = k1 + k2 * BigInt::from(lambda()) - BigInt::from(k);
+        assert_eq!(sum % BigInt::from(n.clone()), BigInt::ZERO);
+    }
+
+    HOST.set(host_of_another_split);
+    the_entries_agree_with_the_group::<Secp256k1Point>(&secp256k1(), split_below_the_order);
+}
+
 #[test]
 #[should_panic(expected = "the host's split of the scalar fails its check")]
 fn a_host_that_answers_with_another_scalars_split_panics() {
     HOST.set(host_of_another_scalar);
     #[allow(deprecated)]
     let g = Secp256k1Point::GENERATOR_T;
-    let scalars = scalars(&secp256k1().n);
-    Secp256k1Point::linear_combination(&be32(&scalars[11]), g, &be32(&scalars[12]), g);
+    let [k, l, ..] = &split_scalars();
+    Secp256k1Point::linear_combination(&be32(k), g, &be32(l), g);
 }
 
 /// The reference against values known apart from it: the double of each generator.
