@@ -108,6 +108,13 @@ fixtures at 30M gas.
   extended GCD instead of `modpow(p - 2)`: about 1 µs against 35–85 µs. The traces, and so the
   vks, are the same. On RTX 5090s, `bls12_g2msm` with 128 pairs proves in 61 s on one card where it
   took 160 s, and in 45 s on four where it took 77 s.
+- The emulators compute the secp256k1 add and double precompiles from the affine formulas on
+  field elements, with one variable-time inversion checked by a multiplication, instead of
+  through libsecp256k1's curve check, constant-time addition and constant-time inversion. The
+  results are the same, bit for bit; an input the fast formulas do not cover (a coordinate at or
+  above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
+  block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
+  what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
 - **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
   pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
   additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field
