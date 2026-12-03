@@ -145,11 +145,12 @@ impl<C: ECDSACurve> LinearCombination for ProjectivePoint<C> {
         let x = x.to_zkvm_point();
         let y = y.to_zkvm_point();
 
-        let a_bits_le = be_bytes_to_le_bits(k.to_repr().as_ref());
-        let b_bits_le = be_bytes_to_le_bits(l.to_repr().as_ref());
-
-        let pico_point =
-            C::PicoAffinePoint::multi_scalar_multiplication(&a_bits_le, x, &b_bits_le, y);
+        let pico_point = C::PicoAffinePoint::linear_combination(
+            k.to_repr().as_ref(),
+            x,
+            l.to_repr().as_ref(),
+            y,
+        );
 
         Self::from_zkvm_point(pico_point)
     }
@@ -423,19 +424,4 @@ fn be_bytes_to_le_words<T: AsMut<[u8]>>(mut bytes: T) -> [u64; 4] {
         .chunks(8)
         .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
     core::array::from_fn(|_| iter.next().unwrap())
-}
-
-/// Convert big-endian bytes with the most significant bit first to little-endian bytes with the
-/// least significant bit first. Panics: If the bytes have len > 32.
-#[inline]
-fn be_bytes_to_le_bits(be_bytes: &[u8]) -> [bool; 256] {
-    let mut bits = [false; 256];
-    // Reverse the byte order to little-endian.
-    for (i, &byte) in be_bytes.iter().rev().enumerate() {
-        for j in 0..8 {
-            // Flip the bit order so the least significant bit is now the first bit of the chunk.
-            bits[i * 8 + j] = ((byte >> j) & 1) == 1;
-        }
-    }
-    bits
 }

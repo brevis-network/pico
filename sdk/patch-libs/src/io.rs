@@ -39,6 +39,9 @@ pub const FD_FP2_INV: u32 = 14;
 /// The file descriptor through which to access `hook_fp2_sqrt`.
 pub const FD_FP2_SQRT: u32 = 15;
 
+/// The file descriptor through which to access `hook_secp256k1_glv`.
+pub const FD_SECP256K1_GLV: u32 = 16;
+
 /// A writer that writes to a file descriptor inside the zkVM.
 pub struct SyscallWriter {
     pub fd: u32,

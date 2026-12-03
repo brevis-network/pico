@@ -79,9 +79,6 @@ rayon = { workspace = true, optional = true }
 rayon-scan = { workspace = true, optional = true }
 rrs-lib.workspace = true
 rug = { workspace = true, optional = true }
-# libsecp256k1 (safegcd inversion) for the secp256k1 add/double precompiles, in both
-# emulators: `weierstrass::secp256k1::{secp256k1_add_words, secp256k1_double_words}`.
-secp256k1 = "0.31"
 serde.workspace = true
 serde_json.workspace = true
 serde_with.workspace = true

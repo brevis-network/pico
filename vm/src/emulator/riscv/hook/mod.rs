@@ -3,6 +3,7 @@ mod ecrecover;
 pub mod ed_decompress;
 mod fp;
 mod fp2;
+mod glv;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,9 @@ pub const FD_FP2_INV: u32 = 14;
 /// The file descriptor through which to access `hook_fp2_sqrt`.
 pub const FD_FP2_SQRT: u32 = 15;
 
+/// The file descriptor through which to access `hook_secp256k1_glv`.
+pub const FD_SECP256K1_GLV: u32 = 16;
+
 pub fn default_hook_map() -> HashMap<u32, Hook> {
     let hooks: [(u32, Hook); _] = [
         (SECP256K1_ECRECOVER, ecrecover::ecrecover),
@@ -44,6 +48,7 @@ pub fn default_hook_map() -> HashMap<u32, Hook> {
         (FD_BLS12_381_INVERSE, bls::hook_bls12_381_inverse),
         (FD_FP2_INV, fp2::hook_fp2_inverse),
         (FD_FP2_SQRT, fp2::hook_fp2_sqrt),
+        (FD_SECP256K1_GLV, glv::hook_secp256k1_glv),
     ];
     HashMap::from_iter(hooks)
 }

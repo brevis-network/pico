@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use typenum::{U32, U62};
 
 use super::{SwCurve, WeierstrassParameters};
+use field::Fe;
+
+mod field;
 use crate::chips::gadgets::{
     curves::{AffinePoint, CurveType, EllipticCurve, EllipticCurveParameters},
     utils::field_params::{FieldParameters, NumLimbs},
@@ -110,14 +113,12 @@ pub fn secp256k1_decompress<E: EllipticCurve>(bytes_be: &[u8], sign: u32) -> Aff
 /// It panics where that one does. Both emulators -- the AOT snapshot and the interpreter that
 /// records the events -- compute through here, so they agree.
 ///
-/// libsecp256k1 computes it wherever the two provably agree, as `sw_add` inverts by Fermat on big
-/// integers, ~15 us a call in replay, which made these the costliest syscalls of a block's replay
-/// (ecrecover is ~257 doubles and ~129 adds). That is when both points parse, which libsecp256k1
-/// allows only for coordinates below the modulus on the curve, and their x differ: `q` is then
-/// neither `p` nor `-p`, the chord's denominator is non-zero, and both give the canonical affine
-/// sum.
+/// `sw_add` inverts by Fermat on big integers. Here the same formula runs on field elements with a
+/// variable-time inverse wherever the two provably agree: every coordinate below the modulus (then
+/// `sw_add` reduces nothing and never underflows) and the two x differ (then the chord's
+/// denominator is non-zero). Whether the points are on the curve does not matter to the formula.
 pub fn secp256k1_add_words(p: &[u32; 16], q: &[u32; 16]) -> [u32; 16] {
-    if let Some(sum) = libsecp256k1_add(p, q) {
+    if let Some(sum) = fast_add(p, q) {
         return sum;
     }
     let sum = AffinePoint::<Secp256k1>::from_words_le(p).sw_add(&AffinePoint::from_words_le(q));
@@ -125,64 +126,49 @@ pub fn secp256k1_add_words(p: &[u32; 16], q: &[u32; 16]) -> [u32; 16] {
 }
 
 /// The secp256k1 double precompile on its ABI words: [`AffinePoint::sw_double`]'s result for every
-/// input, as [`secp256k1_add_words`] is `sw_add`'s. libsecp256k1 computes it for a point that
-/// parses: no point on secp256k1 has `y = 0`, the group's order being an odd prime, so the
-/// tangent's denominator `2y` is non-zero.
+/// input, as [`secp256k1_add_words`] is `sw_add`'s. The field-element formula computes it when both
+/// coordinates are below the modulus and `y` is non-zero, so the tangent's denominator `2y` is.
 pub fn secp256k1_double_words(p: &[u32; 16]) -> [u32; 16] {
-    if let Some(doubled) = libsecp256k1_double(p) {
+    if let Some(doubled) = fast_double(p) {
         return doubled;
     }
     let doubled = AffinePoint::<Secp256k1>::from_words_le(p).sw_double();
     doubled.to_words_le().try_into().unwrap()
 }
 
-/// `p + q` through libsecp256k1 where it is `sw_add`'s, else `None`.
-fn libsecp256k1_add(p: &[u32; 16], q: &[u32; 16]) -> Option<[u32; 16]> {
-    if p[..8] == q[..8] {
+/// `p + q` by the chord formula where it is `sw_add`'s, else `None`.
+fn fast_add(p: &[u32; 16], q: &[u32; 16]) -> Option<[u32; 16]> {
+    let (x1, y1) = (Fe::from_words(&p[..8])?, Fe::from_words(&p[8..])?);
+    let (x2, y2) = (Fe::from_words(&q[..8])?, Fe::from_words(&q[8..])?);
+    let lambda = y2.sub(&y1).mul(&inverse(&x2.sub(&x1))?);
+    let x3 = lambda.square().sub(&x1).sub(&x2);
+    let y3 = lambda.mul(&x1.sub(&x3)).sub(&y1);
+    Some(point_words(&x3, &y3))
+}
+
+/// `2p` by the tangent formula (`a = 0`) where it is `sw_double`'s, else `None`.
+fn fast_double(p: &[u32; 16]) -> Option<[u32; 16]> {
+    let (x, y) = (Fe::from_words(&p[..8])?, Fe::from_words(&p[8..])?);
+    let xx = x.square();
+    let lambda = xx.add(&xx).add(&xx).mul(&inverse(&y.add(&y))?);
+    let x3 = lambda.square().sub(&x).sub(&x);
+    let y3 = lambda.mul(&x.sub(&x3)).sub(&y);
+    Some(point_words(&x3, &y3))
+}
+
+/// `1 / a`, or `None` for zero; the variable-time inverse is checked by one multiplication.
+fn inverse(a: &Fe) -> Option<Fe> {
+    if a.is_zero() {
         return None;
     }
-    let sum = words_to_pubkey(p)?.combine(&words_to_pubkey(q)?).ok()?;
-    Some(pubkey_to_words(&sum))
+    let inv = a.inv_var();
+    (a.mul(&inv) == Fe::ONE).then_some(inv)
 }
 
-/// `2p` through libsecp256k1 where it is `sw_double`'s, else `None`.
-fn libsecp256k1_double(p: &[u32; 16]) -> Option<[u32; 16]> {
-    let p = words_to_pubkey(p)?;
-    // `combine` takes the doubling formula when the two points are equal.
-    Some(pubkey_to_words(&p.combine(&p).ok()?))
-}
-
-/// SEC1 uncompressed, `0x04 || x_be || y_be`, from the ABI words; `None` unless both coordinates
-/// are below the modulus and the point is on the curve.
-fn words_to_pubkey(words: &[u32; 16]) -> Option<secp256k1::PublicKey> {
-    let mut encoded = [0u8; 65];
-    encoded[0] = 0x04;
-    for (coord, out) in words
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .zip(encoded[1..].as_chunks_mut::<32>().0)
-    {
-        for (word, be) in coord.iter().rev().zip(out.as_chunks_mut::<4>().0) {
-            *be = word.to_be_bytes();
-        }
-    }
-    secp256k1::PublicKey::from_slice(&encoded).ok()
-}
-
-fn pubkey_to_words(point: &secp256k1::PublicKey) -> [u32; 16] {
-    let encoded = point.serialize_uncompressed();
+fn point_words(x: &Fe, y: &Fe) -> [u32; 16] {
     let mut words = [0u32; 16];
-    for (coord, out) in encoded[1..]
-        .as_chunks::<32>()
-        .0
-        .iter()
-        .zip(words.as_chunks_mut::<8>().0)
-    {
-        for (be, word) in coord.as_chunks::<4>().0.iter().zip(out.iter_mut().rev()) {
-            *word = u32::from_be_bytes(*be);
-        }
-    }
+    x.write_words(&mut words[..8]);
+    y.write_words(&mut words[8..]);
     words
 }
 
@@ -253,23 +239,20 @@ mod tests {
         })
     }
 
-    /// On points of the curve libsecp256k1 computes the add and the double, bit for bit the generic
-    /// path's: along double-and-add walks from random multiples of the generator, and on
-    /// independent random pairs.
+    /// On points of the curve the field-element formula computes the add and the double, bit for
+    /// bit the generic path's: along double-and-add walks from random multiples of the generator,
+    /// and on independent random pairs.
     #[test]
-    fn valid_points_take_libsecp256k1_and_match_the_generic_path() {
+    fn valid_points_take_the_fast_path_and_match_the_generic_path() {
         let mut rng = rng();
         for _ in 0..8 {
             let mut p = random_point(&mut rng);
             for _ in 0..64 {
                 let doubled = p.sw_double();
-                assert_eq!(libsecp256k1_double(&words(&p)), Some(words(&doubled)));
+                assert_eq!(fast_double(&words(&p)), Some(words(&doubled)));
                 assert_eq!(secp256k1_double_words(&words(&p)), words(&doubled));
                 let sum = p.sw_add(&doubled);
-                assert_eq!(
-                    libsecp256k1_add(&words(&p), &words(&doubled)),
-                    Some(words(&sum))
-                );
+                assert_eq!(fast_add(&words(&p), &words(&doubled)), Some(words(&sum)));
                 assert_eq!(
                     secp256k1_add_words(&words(&p), &words(&doubled)),
                     words(&sum)
@@ -280,41 +263,68 @@ mod tests {
         for _ in 0..64 {
             let p = words(&random_point(&mut rng));
             let q = words(&random_point(&mut rng));
-            assert_eq!(libsecp256k1_add(&p, &q), Some(generic_add(&p, &q)));
+            assert_eq!(fast_add(&p, &q), Some(generic_add(&p, &q)));
             assert_eq!(secp256k1_add_words(&p, &q), generic_add(&p, &q));
         }
     }
 
-    /// Off the curve, at or above the modulus, or at equal x, libsecp256k1 is not asked, and the
-    /// add and the double are the generic path's, panics included.
+    /// The formula does not ask whether a point is on the curve, and neither does the generic
+    /// path: on random coordinates below the modulus, mostly off the curve, the two agree.
     #[test]
-    fn other_inputs_take_the_generic_path() {
+    fn points_off_the_curve_take_the_fast_path_and_match_the_generic_path() {
+        let mut rng = rng();
+        let modulus = Secp256k1BaseField::modulus();
+        let mut coordinate = || rng.random_biguint(256) % &modulus;
+        for _ in 0..256 {
+            let p = point(&coordinate(), &coordinate());
+            let q = point(&coordinate(), &coordinate());
+            assert_eq!(fast_add(&p, &q), Some(generic_add(&p, &q)));
+            assert_eq!(fast_double(&p), Some(generic_double(&p)));
+        }
+    }
+
+    /// At or above the modulus, at equal x, or at y = 0, the fast path declines, and the add and
+    /// the double are the generic path's, panics included. Off the curve it does not decline.
+    #[test]
+    fn edge_inputs_match_the_generic_path() {
         let modulus = Secp256k1BaseField::modulus();
         let zero = BigUint::zero();
         let generator = Secp256k1::generator();
         let g = words(&generator);
         let p = random_point(&mut rng());
+        let neg_p = words(&-&p);
+        let p = words(&p);
 
         let off_curve = point(&BigUint::from(1u32), &BigUint::from(1u32));
         let all_zero = point(&zero, &zero);
         // No point of the curve has y = 0; this one is off it.
         let y_zero = point(&BigUint::from(5u32), &zero);
         let x_at_modulus = point(&modulus, &generator.y);
+        let y_at_modulus = point(&generator.x, &modulus);
         let y_above_modulus = point(&zero, &((BigUint::from(1u32) << 256usize) - 1u32));
+        // x = p + 1 and x = 1: the same x modulo p, not as integers.
+        let x_plus_modulus = point(&(&modulus + 1u32), &generator.y);
+        let x_one = point(&BigUint::from(1u32), &BigUint::from(2u32));
 
         let adds = [
-            ("off the curve + G", off_curve, g),
-            ("G + off the curve", g, off_curve),
-            ("(0, 0) + G", all_zero, g),
-            ("G + (0, 0)", g, all_zero),
-            ("(0, 0) + (0, 0)", all_zero, all_zero),
-            ("P + -P", words(&p), words(&-&p)),
-            ("x at the modulus + G", x_at_modulus, g),
-            ("G + x at the modulus", g, x_at_modulus),
-            ("y above the modulus + G", y_above_modulus, g),
+            ("off the curve + G", off_curve, g, true),
+            ("G + off the curve", g, off_curve, true),
+            ("(0, 0) + G", all_zero, g, true),
+            ("G + (0, 0)", g, all_zero, true),
+            ("(0, 0) + (0, 0)", all_zero, all_zero, false),
+            ("P + -P", p, neg_p, false),
+            ("-P + P", neg_p, p, false),
+            ("x at the modulus + G", x_at_modulus, g, false),
+            ("G + x at the modulus", g, x_at_modulus, false),
+            ("y at the modulus + G", y_at_modulus, g, false),
+            ("y above the modulus + G", y_above_modulus, g, false),
+            ("G + y above the modulus", g, y_above_modulus, false),
+            ("x = p + 1 + G", x_plus_modulus, g, false),
+            ("x = p + 1 + x = 1", x_plus_modulus, x_one, false),
+            ("x = 1 + x = p + 1", x_one, x_plus_modulus, false),
         ];
-        for (case, p, q) in adds {
-            assert_eq!(libsecp256k1_add(&p, &q), None, "{case}");
+        for (case, p, q, fast) in adds {
+            assert_eq!(fast_add(&p, &q).is_some(), fast, "{case}");
             assert_eq!(
                 outcome(|| secp256k1_add_words(&p, &q)),
                 outcome(|| generic_add(&p, &q)),
@@ -323,14 +333,17 @@ mod tests {
         }
 
         let doubles = [
-            ("off the curve", off_curve),
-            ("(0, 0)", all_zero),
-            ("y = 0", y_zero),
-            ("x at the modulus", x_at_modulus),
-            ("y above the modulus", y_above_modulus),
+            ("off the curve", off_curve, true),
+            ("-P", neg_p, true),
+            ("(0, 0)", all_zero, false),
+            ("y = 0", y_zero, false),
+            ("x at the modulus", x_at_modulus, false),
+            ("y at the modulus", y_at_modulus, false),
+            ("y above the modulus", y_above_modulus, false),
+            ("x = p + 1", x_plus_modulus, false),
         ];
-        for (case, p) in doubles {
-            assert_eq!(libsecp256k1_double(&p), None, "{case}");
+        for (case, p, fast) in doubles {
+            assert_eq!(fast_double(&p).is_some(), fast, "{case}");
             assert_eq!(
                 outcome(|| secp256k1_double_words(&p)),
                 outcome(|| generic_double(&p)),
@@ -339,12 +352,11 @@ mod tests {
         }
     }
 
-    /// The generic add refuses two equal points rather than double them, where libsecp256k1 would
-    /// return `2P`; so does this one.
+    /// The generic add refuses two equal points rather than double them; so does this one.
     #[test]
     fn adding_a_point_to_itself_panics_as_the_generic_add_does() {
         let p = words(&random_point(&mut rng()));
-        assert_eq!(libsecp256k1_add(&p, &p), None);
+        assert_eq!(fast_add(&p, &p), None);
         let generic = outcome(|| generic_add(&p, &p));
         assert!(
             generic

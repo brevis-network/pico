@@ -45,6 +45,10 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   BLS12-381. A guest asks them as it asks `FD_FP_INV` and `FD_FP_SQRT`, and checks the answer in
   proven code. A guest that writes to these fds needs a prover with them: an older prover logs a
   warning for an fd it does not know, and the guest fails when it reads the answer.
+- **A host hook for the split of a secp256k1 scalar**: fd 16 (`FD_SECP256K1_GLV`). It answers a
+  scalar below the group order with two halves of at most 128 bits, `k1 + k2 * lambda = k` modulo
+  the order, for the endomorphism of the curve. The guest checks the answer in proven code. A
+  guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above.
 
 ## Changed
 
@@ -81,6 +85,20 @@ fixtures at 30M gas.
   at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
   `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
   about half the curve precompile calls, `p256verify` about 6% fewer instructions.
+- That loop spends fewer instructions around its curve calls. The complete addition compares the
+  x coordinates first, a limb at a time, and looks at y only when x agrees. The loop reads a
+  scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
+  secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
+  precompile calls fewer for a signature. In the emulator these three save about 10,800 of the
+  about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` take this when their
+  pins of `pico-patch-libs` move.
+- On secp256k1 that loop splits each scalar in two halves of 128 bits for the curve's
+  endomorphism, with the split from the hook above: at most 265 curve precompile calls for a
+  recovery, where it made at most 393, and 253 where it made 382 for the signature of the
+  `ecdsa-core` test guest. The price is about 2,700 instructions and 20 calls of `UINT256_MUL`
+  for a recovery, which ECDSA on secp256k1 did not call before. `k256` takes this when its pin
+  of `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature then
+  needs a prover with the hook.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
@@ -98,3 +116,43 @@ fixtures at 30M gas.
   about 8,200. `zkvm_bn254_pairing` builds every G2 point through that check, and takes and
   refuses the same points as before. `ec_pairing_2_pair` retires about 30% fewer instructions
   again.
+- **Fewer field precompile calls for BLS12-381.** `pico-sdk` and `kzg-rs` pin a `bls12_381`
+  whose field elements, inside the zkVM, hold their canonical value instead of their Montgomery
+  form: a product is one `BLS12381_FP_MUL` or `BLS12381_FP2_MUL` where it was two or three, `Fp2`
+  sums and differences are one `BLS12381_FP2_ADD` or `BLS12381_FP2_SUB` where they were two, and
+  the curve precompiles take coordinates with no conversion. The pairing's formulas trade squares
+  for products where that saves calls. `zkvm_kzg_point_eval` computes its two scalar products as
+  variable-time multiscalar multiplications on the curve precompiles. Field precompile calls per
+  run, before and after: a 6-pair pairing 128630 to 50647, a 128-pair G1 MSM 5778 to 2054, a
+  128-pair G2 MSM 13329 to 3971, a point evaluation 97439 to 29895; its cycles fall by 35%.
+  `kzg-rs` writes its trusted setup with canonical coordinates for the zkVM target, which this
+  `bls12_381` needs. (#165)
+- The BLS12-381 G2 add and double chips fill their rows in parallel. A row takes about a third of a
+  millisecond to fill, and the GPU prover fills these traces on the host as well, so a chunk of a
+  few thousand G2 doublings spent over a second on them. Field division in the G2 precompiles'
+  emulation, and in the trace generation of every chip that divides, takes its inverse from an
+  extended GCD instead of `modpow(p - 2)`: about 1 µs against 35–85 µs. The traces, and so the
+  vks, are the same. On RTX 5090s, `bls12_g2msm` with 128 pairs proves in 61 s on one card where it
+  took 160 s, and in 45 s on four where it took 77 s.
+- The emulators compute the secp256k1 add and double precompiles from the affine formulas on
+  field elements, with one variable-time inversion checked by a multiplication, instead of
+  through libsecp256k1's curve check, constant-time addition and constant-time inversion. The
+  results are the same, bit for bit; an input the fast formulas do not cover (a coordinate at or
+  above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
+  block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
+  what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
+- **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
+  pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
+  additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field
+  precompiles. `bls12_fp_to_g2` retires about 39% fewer instructions. Prove it with a prover that
+  has #182, which fills the G2 chips' rows in parallel: an older one proves this guest slower than
+  before. (#167)
+- `zkvm_modexp` computes a modulus wider than 256 bits with its own code instead of revm's
+  (`aurora-engine-modexp`): plain products in 64-bit limbs, each reduced by long division whose
+  quotient digits come from a reciprocal of the modulus's top limb, and a sliding window over odd
+  powers of the base for a long exponent. Odd and even moduli take the same path, and the results
+  are the same. Instructions per call, measured alone: `mod_408_gas_base_heavy` 210k to 89k,
+  `mod_1045_gas_base_heavy` 498k to 194k, `mod_1024_exp_2` 2.46M to 0.92M; with exponent 0x10001,
+  a 128-byte modulus 216k to 150k and a 512-byte one 2.87M to 1.68M; `mod_odd_256b_exp_1024`
+  47.3M to 33.2M. A modulus of 33 to 64 bytes with a long exponent costs about what it did. A
+  modulus of at most 256 bits runs on `UINT256_MUL` as before. (#155)

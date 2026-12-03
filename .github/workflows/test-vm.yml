@@ -102,8 +102,9 @@ jobs:
       - name: Double-scalar multiplication of pico-patch-libs
         run: |
           # Guests run it on the curve precompiles. Here it runs against a group's own arithmetic,
-          # with point types that refuse what the precompiles cannot prove.
-          cargo test --release -p pico-patch-libs --lib
+          # with point types that refuse what the precompiles cannot prove; and, in `tests/`, on
+          # secp256k1 and secp256r1 as a guest links them, with models of the curve syscalls.
+          cargo test --release -p pico-patch-libs --lib --tests
       - name: Unit tests of pico-sdk
         run: |
           # What the `zkvm_*` functions accept, refuse and return, on the host's path through the
