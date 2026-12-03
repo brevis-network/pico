@@ -108,3 +108,9 @@ fixtures at 30M gas.
   extended GCD instead of `modpow(p - 2)`: about 1 µs against 35–85 µs. The traces, and so the
   vks, are the same. On RTX 5090s, `bls12_g2msm` with 128 pairs proves in 61 s on one card where it
   took 160 s, and in 45 s on four where it took 77 s.
+- **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
+  pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
+  additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field
+  precompiles. `bls12_fp_to_g2` retires about 39% fewer instructions. Prove it with a prover that
+  has #182, which fills the G2 chips' rows in parallel: an older one proves this guest slower than
+  before. (#167)
