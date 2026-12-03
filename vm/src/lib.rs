@@ -81,6 +81,12 @@ pub const AOT_LIBRARY_FEATURES: &[&str] = &[
 #[global_allocator]
 static GLOBAL: tcmalloc::TCMalloc = tcmalloc::TCMalloc;
 
+#[cfg(all(feature = "tcmalloc", target_os = "linux"))]
+mod tcmalloc_wrap;
+#[cfg(all(feature = "tcmalloc", target_os = "linux"))]
+#[doc(hidden)]
+pub use tcmalloc_wrap::wrapped_threads as tcmalloc_wrapped_threads;
+
 // tcmalloc wins when a workspace build unifies both features (the SDK asks for jemalloc).
 #[cfg(all(
     feature = "jemalloc",

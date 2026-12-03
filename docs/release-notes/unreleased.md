@@ -63,6 +63,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   them. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
   [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
 
+## Fixed
+
+- **tcmalloc no longer leaks a thread cache for every short-lived thread** once other libraries,
+  the CUDA ones for instance, have created 32 or more pthread keys. A binary outside this
+  repository that turns on `tcmalloc` (through `pico-prover/tcmalloc`, say) must now link with
+  `-Wl,--wrap=pthread_create` on Linux, from its own `build.rs`: see the `pico-prover` crate docs.
+  (#178)
+
 ## Performance
 
 The instruction counts below are of the reth stateless guest on the public zkEVM benchmark

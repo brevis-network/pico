@@ -56,7 +56,8 @@ multi-field-transcript = ["pico-vm/multi-field-transcript"]
 aot = ["pico-vm/aot-emulator", "pico-aot-runtime/loader"]
 # Build-time speed-ups of the emulator, forwarded from `pico-vm`; none changes a proof. The GPU
 # benchmark builds with all three. `bigint-rug` runs the curve precompiles' big-integer arithmetic
-# on GMP, which bounds emulating a block heavy in them; `tcmalloc` makes it the global allocator;
+# on GMP, which bounds emulating a block heavy in them; `tcmalloc` makes it the global allocator
+# (a binary that turns it on needs a link argument: see the crate docs);
 # `mmap-memory` backs the emulator's memory with a mapping it resets in place.
 bigint-rug = ["pico-vm/bigint-rug"]
 tcmalloc = ["pico-vm/tcmalloc"]
