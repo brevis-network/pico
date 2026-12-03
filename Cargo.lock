@@ -802,7 +802,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=e7fa7822b1140f914ec4dee32c4adf8b842728a2#e7fa7822b1140f914ec4dee32c4adf8b842728a2"
+source = "git+https://github.com/brevis-network/bls12_381?rev=c4ac85d7b6937be24006d80b6e900a438fba7e0a#c4ac85d7b6937be24006d80b6e900a438fba7e0a"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -3981,7 +3981,6 @@ dependencies = [
  "rayon-scan",
  "rrs-lib",
  "rug",
- "secp256k1",
  "serde",
  "serde_json",
  "serde_with",
