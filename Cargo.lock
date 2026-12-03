@@ -4011,6 +4011,7 @@ dependencies = [
  "typenum",
  "vec_map",
  "zkhash",
+ "zstd",
 ]
 
 [[package]]

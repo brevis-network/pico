@@ -17,7 +17,9 @@ pub mod deferred;
 pub mod embed;
 pub mod exe;
 pub mod global_logup;
+// How a chunk's Global table is kept between its proof and its group proof.
 pub mod global_logup_nodes;
+mod packed_rows;
 pub mod recursion;
 pub mod riscv;
 pub mod shape;
