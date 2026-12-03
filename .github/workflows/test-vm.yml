@@ -323,6 +323,14 @@ jobs:
           # verifier contract do with the file `-cmd prove` writes.
           (cd gnark && CGO_LDFLAGS="-L$GITHUB_WORKSPACE/target/release -Wl,-rpath,$GITHUB_WORKSPACE/target/release" \
             go test ./poseidon2/... ./utils/...)
+      - name: tcmalloc threads start through the pthread_create wrapper
+        run: |
+          set -eux
+          # Nothing else links a `tcmalloc` build: without `-Wl,--wrap=pthread_create`, or with the
+          # wrapper's symbol dropped, a long-running prover leaks a thread cache per thread.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgoogle-perftools-dev
+          cargo test --release -p pico-vm --features tcmalloc --test tcmalloc_wrap
 
   # Builds only pico-mle-core, so it shares no target with the VM lanes.
   soundness:
