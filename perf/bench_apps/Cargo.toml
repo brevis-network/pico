@@ -21,7 +21,7 @@ pico-patch-libs = { path = "../../sdk/patch-libs" }
 bn ={ git = "https://github.com/brevis-network/bn", package = "substrate-bn", rev = "feb24d6ac4e4e67a9dd2ec019adf6b844e2849ad" } # pico-v3.2.1
 curve25519-dalek-ng = { git = "https://github.com/brevis-network/curve25519-dalek-ng", rev = "1d1c268fcf7e10255cf2c51dc814da9caf37d888" } # patch-v1.0.1-rv64
 k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18" } # k256-pico-v3.2.1
-kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "1cbe1678fc40cc5feeb4b4035561ecef6c147ad6" } # build/bls12-381-g2-cofactor
+kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "73116207c49b3cec0a49126cfc0ecb6f7d13a73b" } # pico-v3.2.1-0.2.8
 p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "cf20d8d39448edaf9c2976ec6e1eaf670dac4901" } # p256-pico-v3.2.1
 sha2 = { git = "https://github.com/brevis-network/hashes.git", package = "sha2", rev = "b0144c6cffccf93c019089d8998a8889ea516e7b" } # sha2-0.10.9-rv64
 sha3 = { git = "https://github.com/brevis-network/hashes.git", rev = "feaa4594f83704b797e8ec8eb476f2918da556b8" } # sha3-0.10.8-v1.0.0-rv64
