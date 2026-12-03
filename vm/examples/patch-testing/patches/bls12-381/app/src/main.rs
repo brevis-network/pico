@@ -7,7 +7,11 @@ use bls12_381::{
 };
 use pico_sdk::{
     io::{commit_bytes, read_vec},
-    zkvm_accelerators::{zkvm_bls12_g1_add, zkvm_bls12_g2_add, ZKVM_EFAIL, ZKVM_EOK},
+    zkvm_accelerators::{
+        zkvm_bls12_g1_add, zkvm_bls12_g1_msm, zkvm_bls12_g2_add, zkvm_bls12_g2_msm,
+        zkvm_bls12_map_fp2_to_g2, zkvm_bls12_map_fp_to_g1, zkvm_kzg_point_eval, Bls12G1MsmPair,
+        Bls12G2MsmPair, ZKVM_EFAIL, ZKVM_EOK,
+    },
 };
 
 /// The bytes a hex string spells.
@@ -337,5 +341,88 @@ pub fn main() {
         commit_bytes(&a.square().sqrt().unwrap().to_bytes());
         commit_bytes(&[u8::from(bool::from(a.sqrt().is_some()))]);
         commit_bytes(&Scalar::from(5u64).invert().unwrap().to_bytes());
+    }
+
+    // Known answers for what only the zkVM build runs, where a field element holds its canonical
+    // value: a pairing against the library's constant, which the build converts at compile time;
+    // multiscalar multiplications and both maps through the SDK's entry points; and a point
+    // evaluation through kzg-rs, whose build script writes its setup for that representation.
+    {
+        assert_eq!(
+            pairing(&G1Affine::generator(), &G2Affine::generator()),
+            <Gt as group::Group>::generator()
+        );
+
+        // G, 2G and 7G, times 2^256 - 1 (above the group order), 0x1111..11 and 5.
+        let mut five = [0u8; 32];
+        five[31] = 5;
+        let scalars = [[0xff; 32], [0x11; 32], five];
+        let multiples = [1u64, 2, 7].map(Scalar::from);
+        let pairs = core::array::from_fn::<_, 3, _>(|i| Bls12G1MsmPair {
+            point: encoded_g1(&(G1Projective::generator() * multiples[i]).into()),
+            scalar: scalars[i],
+        });
+        let mut out = [0xcc; 96];
+        assert_eq!(
+            unsafe { zkvm_bls12_g1_msm(pairs.as_ptr(), 3, &mut out) },
+            ZKVM_EOK
+        );
+        commit_bytes(&out);
+        let pairs = core::array::from_fn::<_, 3, _>(|i| Bls12G2MsmPair {
+            point: encoded_g2(&(G2Projective::generator() * multiples[i]).into()),
+            scalar: scalars[i],
+        });
+        let mut out = [0xcc; 192];
+        assert_eq!(
+            unsafe { zkvm_bls12_g2_msm(pairs.as_ptr(), 3, &mut out) },
+            ZKVM_EOK
+        );
+        commit_bytes(&out);
+
+        let mut out = [0xcc; 96];
+        assert_eq!(
+            unsafe { zkvm_bls12_map_fp_to_g1(&[0x12; 48], &mut out) },
+            ZKVM_EOK
+        );
+        commit_bytes(&out);
+        let mut fp2 = [0x12; 96];
+        fp2[48..].fill(0x0b);
+        let mut out = [0xcc; 192];
+        assert_eq!(
+            unsafe { zkvm_bls12_map_fp2_to_g2(&fp2, &mut out) },
+            ZKVM_EOK
+        );
+        commit_bytes(&out);
+
+        // kzg-rs's setup as the guest reads it: the first and last G1 points and [tau]G2.
+        let g1 = kzg_rs::get_g1_points();
+        commit_bytes(&g1[0].to_compressed());
+        commit_bytes(&g1[g1.len() - 1].to_compressed());
+        commit_bytes(&kzg_rs::get_g2_points()[1].to_compressed());
+
+        // geth's pointEvaluation1 (commitment, z, y, proof), then with y changed: kzg-rs and the
+        // SDK each accept the first and refuse the second.
+        let commitment: [u8; 48] = unhex("8f59a8d2a1a625a17f3fea0fe5eb8c896db3764f3185481bc22f91b4aaffcca25f26936857bc3a7c2539ea8ec3a952b7");
+        let z: [u8; 32] = unhex("564c0a11a0f704f4fc3e8acfe0f8245f0ad1347b378fbf96e206da11a5d36306");
+        let y: [u8; 32] = unhex("24d25032e67a7e6a4910df5834b8fe70e6bcfeeac0352434196bdf4b2485d5a1");
+        let proof: [u8; 48] = unhex("873033e038326e87ed3e1276fd140253fa08e9fc25fb2d9a98527fc22a2c9612fbeafdad446cbc7bcdbdcd780af2c16a");
+        let mut wrong_y = y;
+        wrong_y[31] ^= 1;
+        let settings = kzg_rs::KzgSettings::load_trusted_setup_file().unwrap();
+        for y in [y, wrong_y] {
+            let by_kzg_rs = kzg_rs::KzgProof::verify_kzg_proof(
+                &kzg_rs::Bytes48::from_slice(&commitment).unwrap(),
+                &kzg_rs::Bytes32::from_slice(&z).unwrap(),
+                &kzg_rs::Bytes32::from_slice(&y).unwrap(),
+                &kzg_rs::Bytes48::from_slice(&proof).unwrap(),
+                &settings,
+            )
+            .unwrap();
+            let mut by_sdk = false;
+            let status = unsafe { zkvm_kzg_point_eval(&commitment, &z, &y, &proof, &mut by_sdk) };
+            assert_eq!(status, ZKVM_EOK);
+            assert_eq!(by_kzg_rs, by_sdk);
+            commit_bytes(&[u8::from(by_kzg_rs)]);
+        }
     }
 }

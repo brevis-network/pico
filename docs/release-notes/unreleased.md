@@ -90,3 +90,14 @@ fixtures at 30M gas.
   about 8,200. `zkvm_bn254_pairing` builds every G2 point through that check, and takes and
   refuses the same points as before. `ec_pairing_2_pair` retires about 30% fewer instructions
   again.
+- **Fewer field precompile calls for BLS12-381.** `pico-sdk` and `kzg-rs` pin a `bls12_381`
+  whose field elements, inside the zkVM, hold their canonical value instead of their Montgomery
+  form: a product is one `BLS12381_FP_MUL` or `BLS12381_FP2_MUL` where it was two or three, `Fp2`
+  sums and differences are one `BLS12381_FP2_ADD` or `BLS12381_FP2_SUB` where they were two, and
+  the curve precompiles take coordinates with no conversion. The pairing's formulas trade squares
+  for products where that saves calls. `zkvm_kzg_point_eval` computes its two scalar products as
+  variable-time multiscalar multiplications on the curve precompiles. Field precompile calls per
+  run, before and after: a 6-pair pairing 128630 to 50647, a 128-pair G1 MSM 5778 to 2054, a
+  128-pair G2 MSM 13329 to 3971, a point evaluation 97439 to 29895; its cycles fall by 35%.
+  `kzg-rs` writes its trusted setup with canonical coordinates for the zkVM target, which this
+  `bls12_381` needs. (#165)
