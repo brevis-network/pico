@@ -114,8 +114,9 @@ fn main() {
         "825a6f586726c68d45f00ad0f5a4436523317939a47713f78fd4fe81cd74236fdac1b04ecd97c2d0267d6f4981d7beb1",
         "b5bfd7dd8cdeb128843bc287230af38926187075cbfbefa81009a2ce615ac53d2914e5870cb452d2afaaab24f3499f72",
         "185cbfee53492714734429b7b38608e23926c911cceceac9a36851477ba4c60b087041de621000edc98edada20c1def2",
-        // The two verdicts.
+        // The two verdicts, then the c-kzg-4844 cases': true, true, false, and two that fail.
         "0100",
+        "010100ffff",
     ));
     run_proof!(
         [
