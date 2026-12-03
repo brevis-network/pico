@@ -121,3 +121,12 @@ fixtures at 30M gas.
   precompiles. `bls12_fp_to_g2` retires about 39% fewer instructions. Prove it with a prover that
   has #182, which fills the G2 chips' rows in parallel: an older one proves this guest slower than
   before. (#167)
+- `zkvm_modexp` computes a modulus wider than 256 bits with its own code instead of revm's
+  (`aurora-engine-modexp`): plain products in 64-bit limbs, each reduced by long division whose
+  quotient digits come from a reciprocal of the modulus's top limb, and a sliding window over odd
+  powers of the base for a long exponent. Odd and even moduli take the same path, and the results
+  are the same. Instructions per call, measured alone: `mod_408_gas_base_heavy` 210k to 89k,
+  `mod_1045_gas_base_heavy` 498k to 194k, `mod_1024_exp_2` 2.46M to 0.92M; with exponent 0x10001,
+  a 128-byte modulus 216k to 150k and a 512-byte one 2.87M to 1.68M; `mod_odd_256b_exp_1024`
+  47.3M to 33.2M. A modulus of 33 to 64 bytes with a long exponent costs about what it did. A
+  modulus of at most 256 bits runs on `UINT256_MUL` as before. (#155)

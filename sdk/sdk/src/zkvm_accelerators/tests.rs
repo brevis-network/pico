@@ -291,6 +291,171 @@ fn modexp_matches_software() {
     }
 }
 
+/// `zkvm_modexp`'s output.
+fn modexp_zkvm(base: &[u8], exp: &[u8], modulus: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xcc; modulus.len()];
+    let status = unsafe {
+        zkvm_modexp(
+            base.as_ptr(),
+            base.len(),
+            exp.as_ptr(),
+            exp.len(),
+            modulus.as_ptr(),
+            modulus.len(),
+            out.as_mut_ptr(),
+        )
+    };
+    assert_eq!(status, ZKVM_EOK);
+    out
+}
+
+/// revm's software modexp, right-aligned in the modulus's length.
+fn modexp_software(base: &[u8], exp: &[u8], modulus: &[u8]) -> Vec<u8> {
+    let want = aurora_engine_modexp::modexp(base, exp, modulus);
+    let n = want.len().min(modulus.len());
+    let mut out = vec![0u8; modulus.len() - n];
+    out.extend_from_slice(&want[want.len() - n..]);
+    out
+}
+
+/// The path for moduli wider than 256 bits against revm's software modexp: moduli from 33 bytes to
+/// 1024, odd, even and powers of two, with the top limb full or nearly empty and behind zero
+/// bytes; bases shorter and longer than the modulus; exponents for every window width.
+#[test]
+fn modexp_wide_matches_software() {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut bytes = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect()
+    };
+    let mut moduli: Vec<Vec<u8>> = vec![];
+    for (len, top) in [
+        (33, 0x01),
+        (40, 0x80),
+        (41, 0x01),
+        (64, 0xff),
+        (279, 0x7f),
+        (1024, 0xc3),
+    ] {
+        let mut m = bytes(len);
+        m[0] = top;
+        let last = m.len() - 1;
+        m[last] |= 1;
+        moduli.push(m.clone());
+        // Even: a factor of 2^9.
+        m[last] = 0;
+        m[last - 1] &= 0xfe;
+        moduli.push(m);
+    }
+    // 2^320, and the benchmark's moduli: 0x00ff..ff limbs, and all ones.
+    moduli.push([vec![1], vec![0; 40]].concat());
+    moduli.push(
+        [[0u8].as_slice(), &[0xff; 31]]
+            .concat()
+            .repeat(8)
+            .into_iter()
+            .chain([0xff; 23])
+            .collect(),
+    );
+    moduli.push(vec![0xff; 48]);
+
+    let exps: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![0, 0],
+        vec![1],
+        vec![2],
+        vec![3],
+        vec![0, 0, 3],
+        vec![1, 0, 1],
+        bytes(4),
+        bytes(12),
+        vec![0xff; 32],
+        bytes(90),
+    ];
+    for m in &moduli {
+        let bases = [
+            vec![],
+            vec![0],
+            vec![7],
+            bytes(m.len() - 1),
+            m.clone(),
+            bytes(m.len()),
+            bytes(2 * m.len() + 5),
+            vec![0xff; m.len() + 1],
+        ];
+        // The long exponents only against the narrower moduli, to keep the test quick.
+        let exps = if m.len() > 64 { &exps[..8] } else { &exps[..] };
+        for base in &bases {
+            for exp in exps {
+                for pad in [0usize, 3] {
+                    let padded = [vec![0; pad], m.clone()].concat();
+                    assert_eq!(
+                        modexp_zkvm(base, exp, &padded),
+                        modexp_software(base, exp, &padded),
+                        "base {} exp {} modulus {}",
+                        hex::encode(base),
+                        hex::encode(exp),
+                        hex::encode(&padded)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Long division's rare steps, which random operands reach about once in 2^63 digits: a quotient
+/// digit estimated one too high after the test against the divisor's second limb, which adds the
+/// divisor back; and a dividend whose top limb equals the divisor's, where the estimate is capped.
+/// `base^1 mod m` is the base's remainder.
+#[test]
+fn modexp_wide_division_corners() {
+    // `a * q - 1`, big-endian, for a little-endian `a`.
+    let times_minus_one = |a: &[u64], q: u64| -> Vec<u8> {
+        let mut limbs = vec![0u64; a.len() + 1];
+        let mut carry = 0u128;
+        for (i, &x) in a.iter().enumerate() {
+            let t = x as u128 * q as u128 + carry;
+            limbs[i] = t as u64;
+            carry = t >> 64;
+        }
+        limbs[a.len()] = carry as u64;
+        let mut i = 0;
+        while limbs[i] == 0 {
+            limbs[i] = u64::MAX;
+            i += 1;
+        }
+        limbs[i] -= 1;
+        limbs.iter().rev().flat_map(|l| l.to_be_bytes()).collect()
+    };
+    let be = |a: &[u64]| -> Vec<u8> { a.iter().rev().flat_map(|l| l.to_be_bytes()).collect() };
+    // Normalized divisors whose low limbs are large, so a multiple less one keeps its top limbs.
+    let divisors: [&[u64]; 3] = [
+        &[u64::MAX, u64::MAX, 0, 0, 1 << 63],
+        &[u64::MAX, 0x1234_5678, u64::MAX, 0, 0x8000_0000_0000_0001],
+        &[u64::MAX; 5],
+    ];
+    for v in divisors {
+        let modulus = be(v);
+        let mut v_minus_one = modulus.clone();
+        *v_minus_one.last_mut().unwrap() -= 1;
+        for q in [2, 3, 0x8000_0000_0000_0000, u64::MAX - 1, u64::MAX] {
+            let base = times_minus_one(v, q);
+            assert_eq!(modexp_zkvm(&base, &[1], &modulus), v_minus_one, "q {q:#x}");
+        }
+        // `v * 2^64 - 1`: its top limb is the divisor's.
+        let shifted: Vec<u64> = [0].into_iter().chain(v.iter().copied()).collect();
+        let base = times_minus_one(&shifted, 1);
+        assert_eq!(modexp_zkvm(&base, &[1], &modulus), v_minus_one);
+        assert_eq!(modexp_software(&base, &[1], &modulus), v_minus_one);
+    }
+}
+
 #[test]
 fn blake2f() {
     // EIP-152's test vector 5: BLAKE2b-512("abc") after 12 rounds.
