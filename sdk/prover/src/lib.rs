@@ -143,6 +143,11 @@
 //! arithmetic bounds emulating a block heavy in them: on four RTX 5090s, a p99 reth block's
 //! `execute` went from 21-39 s to 9-13 s with the three, and its `prove` from 27-44 s to 14-17 s.
 //!
+//! A binary that turns on `tcmalloc` must also link with `-Wl,--wrap=pthread_create` on Linux, or
+//! a long-running prover leaks a tcmalloc thread cache for every short-lived thread.
+//! Emit it from the binary's `build.rs`, under the feature that turns `tcmalloc` on:
+//! `println!("cargo:rustc-link-arg=-Wl,--wrap=pthread_create");`.
+//!
 //! # Not here
 //!
 //! The Groth16 proving key, the Groth16 proof and the on-chain verifier are made outside this

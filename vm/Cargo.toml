@@ -127,7 +127,7 @@ libc = { version = "0.2", optional = true }
 [features]
 default = ["rayon", "strict", "multi-field-transcript"]
 bigint-rug = ["rug"] # curves
-tcmalloc = ["dep:tcmalloc"]
+tcmalloc = ["dep:tcmalloc", "dep:libc"]
 jemalloc = ["dep:tikv-jemallocator"]
 rayon = ["dep:rayon", "dep:rayon-scan", "p3-maybe-rayon/parallel", "parallel"]
 strict = []
