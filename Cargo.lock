@@ -3981,7 +3981,6 @@ dependencies = [
  "rayon-scan",
  "rrs-lib",
  "rug",
- "secp256k1",
  "serde",
  "serde_json",
  "serde_with",
