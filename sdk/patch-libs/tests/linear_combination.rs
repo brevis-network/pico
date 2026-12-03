@@ -735,6 +735,39 @@ fn a_host_that_answers_with_another_scalars_split_panics() {
     Secp256k1Point::linear_combination(&be32(k), g, &be32(l), g);
 }
 
+/// Two terms that are not the identity and cancel: `k * A + k * (-A)` and `k * A + (n - k) * A`,
+/// the shape of a signature that verifies against nothing. Both entries give the identity.
+fn two_terms_that_cancel<P: AffinePoint<8>>(curve: &Curve) {
+    #[allow(deprecated)]
+    let g = Some(coordinates(&P::GENERATOR));
+    let other = curve.mul(&hex("123456789abcdef1fedcba9876543210"), &g);
+    let mut scalars = split_scalars().to_vec();
+    scalars.extend([BigUint::from(1u8), BigUint::from(0xf0u8), &curve.n - 1u8]);
+
+    for a in [&g, &other] {
+        for k in &scalars {
+            let opposite_scalar = &curve.n - k;
+            for (l, b) in [(k, curve.opposite(a)), (&opposite_scalar, a.clone())] {
+                let by_bytes = P::linear_combination(&be32(k), to_guest(a), &be32(l), to_guest(&b));
+                assert_eq!(from_guest(&by_bytes), None);
+                let by_bits = P::multi_scalar_multiplication(
+                    &bits_le(k),
+                    to_guest(a),
+                    &bits_le(l),
+                    to_guest(&b),
+                );
+                assert_eq!(from_guest(&by_bits), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn terms_that_cancel_give_the_identity() {
+    two_terms_that_cancel::<Secp256k1Point>(&secp256k1());
+    two_terms_that_cancel::<Secp256r1Point>(&secp256r1());
+}
+
 /// The reference against values known apart from it: the double of each generator.
 #[test]
 fn the_reference_is_the_group() {

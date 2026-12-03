@@ -84,7 +84,7 @@ fixtures at 30M gas.
 
 - The double-scalar multiplication of `pico-patch-libs`, which ECDSA recovery and verification on
   secp256k1 and secp256r1 run, keeps one accumulator and reads both scalars four bits at a time:
-  at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
+  at most 407 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
   `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
   about half the curve precompile calls, `p256verify` about 6% fewer instructions.
 - That loop spends fewer instructions around its curve calls. The complete addition compares the
@@ -100,7 +100,9 @@ fixtures at 30M gas.
   The split costs a recovery about 2,700 instructions and 20 calls of `UINT256_MUL`, a
   precompile ECDSA on secp256k1 did not call. `k256` takes this when its pin of
   `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature then
-  needs a prover with the hook.
+  needs a prover with the hook. The split is asked for inside an unconstrained block, so such a
+  guest cannot verify a secp256k1 signature inside an unconstrained block of its own; it already
+  could not recover one there.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an

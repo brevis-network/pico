@@ -91,7 +91,7 @@ pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
     ///
     /// Both products go into one accumulator, so a doubling serves both scalars, and the bits are
     /// taken four at a time, each window adding one of the first fifteen multiples of its point.
-    /// For 256-bit scalars that is at most 408 curve operations.
+    /// For 256-bit scalars that is at most 407 curve operations.
     fn multi_scalar_multiplication(
         a_bits_le: &[bool],
         a: Self,
