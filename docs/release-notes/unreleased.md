@@ -115,3 +115,9 @@ fixtures at 30M gas.
   above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
   block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
   what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
+- **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
+  pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
+  additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field
+  precompiles. `bls12_fp_to_g2` retires about 39% fewer instructions. Prove it with a prover that
+  has #182, which fills the G2 chips' rows in parallel: an older one proves this guest slower than
+  before. (#167)
