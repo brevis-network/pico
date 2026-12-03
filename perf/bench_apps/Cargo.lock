@@ -952,7 +952,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=f51df06ac128fd0de588c76aa56f9ffcd23618e7#f51df06ac128fd0de588c76aa56f9ffcd23618e7"
+source = "git+https://github.com/brevis-network/bls12_381?rev=c4ac85d7b6937be24006d80b6e900a438fba7e0a#c4ac85d7b6937be24006d80b6e900a438fba7e0a"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -2183,7 +2183,7 @@ dependencies = [
 [[package]]
 name = "kzg-rs"
 version = "0.2.8"
-source = "git+https://github.com/brevis-network/kzg-rs.git?rev=832c3f549dfa7b30adbe535b2c86ef4d70e22369#832c3f549dfa7b30adbe535b2c86ef4d70e22369"
+source = "git+https://github.com/brevis-network/kzg-rs.git?rev=1cbe1678fc40cc5feeb4b4035561ecef6c147ad6#1cbe1678fc40cc5feeb4b4035561ecef6c147ad6"
 dependencies = [
  "bls12_381",
  "ff",
