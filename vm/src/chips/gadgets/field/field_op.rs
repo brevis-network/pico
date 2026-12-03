@@ -11,7 +11,7 @@ use crate::{
     chips::{
         chips::byte::event::ByteRecordBehavior,
         gadgets::{
-            field::utils::compute_root_quotient_and_shift,
+            field::utils::{compute_root_quotient_and_shift, inverse_mod_prime},
             utils::{field_params::FieldParameters, limbs::Limbs, polynomial::Polynomial},
         },
     },
@@ -213,11 +213,8 @@ impl<F: PrimeField32, P: FieldParameters> FieldOpCols<F, P> {
             }
             // a / b = result is equivalent to a = result * b.
             FieldOperation::Div => {
-                // TODO: bigint-rug
-                // As modulus is prime, we can use Fermat's little theorem to compute the
-                // inverse.
-                let result =
-                    (a * b.modpow(&(modulus.clone() - 2u32), &modulus.clone())) % modulus.clone();
+                // The modulus is prime, so `b^(p - 2)` is the inverse of `b`.
+                let result = (a * inverse_mod_prime(b, modulus)) % modulus;
                 // We populate the carry, witness_low, witness_high as if we were doing a
                 // multiplication with result * b. But we populate `result` with the
                 // actual result of the multiplication because those columns are
