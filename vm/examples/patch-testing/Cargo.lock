@@ -2917,6 +2917,7 @@ version = "1.0.0"
 dependencies = [
  "alloy-primitives 0.8.26",
  "k256 0.13.4",
+ "pico-patch-libs",
  "pico-sdk",
  "tiny-keccak 2.0.2 (git+https://github.com/brevis-network/tiny-keccak?rev=804f077a9a8b31e11f08b5cc039536f3ffded877)",
 ]
