@@ -81,15 +81,16 @@ fixtures at 30M gas.
   x coordinates first, a limb at a time, and looks at y only when x agrees. The loop reads a
   scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
   secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
-  precompile calls fewer for a signature. These three take a recovery on secp256k1 from about
-  35,500 instructions to about 24,700. `k256` and `p256` take this when their pins of
-  `pico-patch-libs` move.
+  precompile calls fewer for a signature. In the emulator these three save about 10,800 of the
+  about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` take this when their
+  pins of `pico-patch-libs` move.
 - On secp256k1 that loop splits each scalar in two halves of 128 bits for the curve's
-  endomorphism, with the split from the hook above: 253 curve precompile calls for a recovery,
-  where it made 382. The price is about 2,700 instructions, 27,400 for a recovery in all, and 20
-  calls of `UINT256_MUL`, which ECDSA on secp256k1 did not call before. `k256` takes this when
-  its pin of `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature
-  then needs a prover with the hook.
+  endomorphism, with the split from the hook above: at most 265 curve precompile calls for a
+  recovery, where it made at most 393, and 253 where it made 382 for the signature of the
+  `ecdsa-core` test guest. The price is about 2,700 instructions and 20 calls of `UINT256_MUL`
+  for a recovery, which ECDSA on secp256k1 did not call before. `k256` takes this when its pin
+  of `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature then
+  needs a prover with the hook.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an

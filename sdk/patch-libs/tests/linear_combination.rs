@@ -425,9 +425,9 @@ fn scalars(n: &BigUint) -> Vec<BigUint> {
 }
 
 /// The generator beside another point, either way round, and beside itself and its opposite,
-/// which has its x and is not it; the same point twice; opposite points; a point beside its
-/// double, and beside its multiple by `lambda`, which on secp256k1 is its image under the
-/// endomorphism; and the identity on either side and on both.
+/// which has its x and is not it; that opposite beside another point; the same point twice;
+/// opposite points; a point beside its double, and beside its multiple by `lambda`, which on
+/// secp256k1 is its image under the endomorphism; and the identity on either side and on both.
 fn pairs(curve: &Curve, g: &Point) -> Vec<(Point, Point)> {
     let a = curve.mul(&hex("123456789abcdef1fedcba9876543210"), g);
     let two_a = curve.mul(&BigUint::from(2u8), &a);
@@ -605,6 +605,47 @@ fn limbs_off_the_curve_take_the_scalars_whole() {
         assert_eq!(calls.curve, whole_calls.curve);
         assert!(calls.curve > 279, "{} curve operations", calls.curve);
     }
+}
+
+/// Limbs one bit away from the generator's, in each of the eight limbs in turn, are not the
+/// generator: the entry that takes bytes builds their table as the entry that takes bits does,
+/// so the two make the same curve calls and give the same point. Such limbs are off the curve,
+/// and the host is asked nothing.
+fn one_bit_from_the_generator_is_not_the_generator<P: AffinePoint<8>>(curve: &Curve) {
+    #[allow(deprecated)]
+    let generator = P::GENERATOR;
+    let g = Some(coordinates(&generator));
+    let other: P = to_guest(&curve.mul(&hex("123456789abcdef1fedcba9876543210"), &g));
+    let bits = |byte: u8| (0..8).map(|i| (byte >> i) & 1 == 1).collect::<Vec<_>>();
+
+    for limb in 0..8 {
+        let mut limbs = generator;
+        limbs[limb] ^= 1;
+        for near_first in [true, false] {
+            let near = P::new(limbs);
+            let (a, b) = if near_first {
+                (near, other.clone())
+            } else {
+                (other.clone(), near)
+            };
+
+            take_calls();
+            let by_bytes = P::linear_combination(&[0x21], a.clone(), &[0x43], b.clone());
+            let calls = take_calls();
+            let by_bits = P::multi_scalar_multiplication(&bits(0x21), a, &bits(0x43), b);
+            let bit_calls = take_calls();
+
+            assert_eq!(calls.requests, 0, "limb {limb}");
+            assert_eq!(from_guest(&by_bytes), from_guest(&by_bits), "limb {limb}");
+            assert_eq!(calls.curve, bit_calls.curve, "limb {limb}");
+        }
+    }
+}
+
+#[test]
+fn every_limb_of_the_generator_counts() {
+    one_bit_from_the_generator_is_not_the_generator::<Secp256k1Point>(&secp256k1());
+    one_bit_from_the_generator_is_not_the_generator::<Secp256r1Point>(&secp256r1());
 }
 
 #[test]
