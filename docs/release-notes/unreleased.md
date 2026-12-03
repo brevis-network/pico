@@ -114,4 +114,4 @@ fixtures at 30M gas.
   results are the same, bit for bit; an input the fast formulas do not cover (a coordinate at or
   above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
   block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
-  what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate.
+  what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
