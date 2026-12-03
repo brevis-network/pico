@@ -3,11 +3,7 @@ pico_sdk::entrypoint!(main);
 
 use alloy_primitives::{fixed_bytes, B256, B512};
 use k256::ecdsa::{Error, RecoveryId, Signature, VerifyingKey};
-use pico_patch_libs::{
-    glv::EndomorphismPoint,
-    secp256k1::Secp256k1Point,
-    utils::AffinePoint,
-};
+use pico_patch_libs::{glv::EndomorphismPoint, secp256k1::Secp256k1Point, utils::AffinePoint};
 use std::hint::black_box;
 use tiny_keccak::{Hasher, Keccak};
 
@@ -123,8 +119,7 @@ fn linear_combinations() {
             // Each scalar beside the next one, so that every one is on both sides once.
             let l = &scalars[(i + 1) % scalars.len()];
             let split = Secp256k1Point::linear_combination(k, a, l, b);
-            let whole =
-                Secp256k1Point::multi_scalar_multiplication(&bits_le(k), a, &bits_le(l), b);
+            let whole = Secp256k1Point::multi_scalar_multiplication(&bits_le(k), a, &bits_le(l), b);
             assert!(same(&split, &whole));
         }
     }
