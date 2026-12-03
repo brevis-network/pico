@@ -40,7 +40,8 @@
 //! cycle count. [`Prover::execute_chunked`] emulates as proving does, chunk by chunk, and returns an
 //! [`Execution`] that also counts chunks and precompile calls. Both are on [`ProverBuilder`] too,
 //! without keygen. [`ProverBuilder::estimate_cost`] emulates and reports the trace rows proving
-//! would fill, per RISC-V AIR.
+//! would fill, per RISC-V AIR, and [`ProverBuilder::execute_with_cost`] reports that and
+//! `execute_chunked`'s [`Execution`] from one emulation.
 //!
 //! # Verifying outside this crate
 //!

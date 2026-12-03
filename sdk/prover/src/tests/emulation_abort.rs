@@ -28,6 +28,10 @@ fn an_emulator_abort_is_an_error_and_the_prover_still_proves() {
     let out_of_range = Stdin::from(&Some(8u32));
 
     assert_aborted(prover.execute_chunked(out_of_range.clone()), "execute");
+    assert_aborted(
+        prover.execute_with_cost(out_of_range.clone()),
+        "execute_with_cost",
+    );
     assert_aborted(prover.prove(out_of_range), "prove");
 
     let proof = prover
