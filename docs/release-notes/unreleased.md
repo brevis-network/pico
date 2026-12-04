@@ -91,9 +91,8 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   x: with the identity on either side they panicked, and a point beside itself or its opposite
   is not a pair that precompile takes. So `double` took no point, and `sum` no list but the empty
   one. They now run the complete addition that scalar multiplication on the type already ran.
-  ECDSA recovery and verification never went through these operators. A guest takes this once
-  `k256` and `p256` move their pins of `pico-patch-libs` and `pico-sdk` its pins of the two;
-  until then it keeps the old operators. (#197)
+  ECDSA recovery and verification never went through these operators. `k256` and `p256` pin a
+  commit that has it. (#197)
 
 ## Performance
 

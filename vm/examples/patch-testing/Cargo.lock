@@ -2225,7 +2225,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=576d4703d793c2d2a68fd0caf52c465d27b56585#576d4703d793c2d2a68fd0caf52c465d27b56585"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=3adeec452daa6aecd247bd07c7494740b9af3fa6#3adeec452daa6aecd247bd07c7494740b9af3fa6"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
@@ -2545,7 +2545,7 @@ dependencies = [
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5#282fb6ab74756d002a22c11d65b9847cf52da7c5"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
@@ -3221,7 +3221,7 @@ dependencies = [
  "k256 0.13.4",
  "keccak",
  "lazy_static",
- "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121)",
+ "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5)",
  "p3-field",
  "p3-koala-bear",
  "p3-symmetric",
@@ -3386,7 +3386,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5#282fb6ab74756d002a22c11d65b9847cf52da7c5"
 dependencies = [
  "elliptic-curve",
 ]
