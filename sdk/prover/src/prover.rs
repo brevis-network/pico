@@ -654,10 +654,10 @@ impl ProverBuilder {
     }
 
     /// [`Self::execute_chunked`] and [`Self::estimate_cost`] from one emulation, with the same
-    /// results as the two calls. On the snapshot pipeline, the default, each record's rows are
-    /// counted as the run makes it, and the record is then dropped, so the run's records are never
-    /// all held at once, as `estimate_cost` holds them. The serial path keeps the run's records as
-    /// `estimate_cost` does, and they are counted once the run is over.
+    /// results as the two calls. On the snapshot pipeline, the default, each record is counted as
+    /// the run hands it on and then dropped. Counting is slower than replay and the replayed records
+    /// queue behind it unbounded, so the peak can still approach `estimate_cost`'s. The serial path
+    /// keeps the run's records as `estimate_cost` does, and counts them once the run is over.
     pub fn execute_with_cost(&self, stdin: Stdin) -> Result<(Execution, CostEstimate), ProveError> {
         let (program, opts, path, registration) = self.emulation_setup()?;
         let _lease = registration.lease()?;
