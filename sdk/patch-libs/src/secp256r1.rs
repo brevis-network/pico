@@ -88,7 +88,8 @@ impl AffinePoint<N> for Secp256r1Point {
     }
 }
 
-/// `GENERATOR_MULTIPLES[i]` is `i * G`.
+/// `GENERATOR_MULTIPLES[i]` is `i * G`. `the_constant_table_holds_the_generators_multiples` checks
+/// it against the curve in integers.
 static GENERATOR_MULTIPLES: crate::utils::Multiples<Secp256r1Point> = [
     Secp256r1Point(WeierstrassPoint::Infinity),
     Secp256r1Point(WeierstrassPoint::Affine([

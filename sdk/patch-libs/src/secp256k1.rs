@@ -91,8 +91,8 @@ impl AffinePoint<N> for Secp256k1Point {
 
     /// `k * a + l * b` with each scalar split in two halves for the curve's endomorphism: half
     /// the doublings of the loop that takes the scalars whole. With the generator on one side,
-    /// whose tables are constants, that is at most 265 curve operations where that one takes
-    /// 393.
+    /// whose tables are constants, that is at most 265 curve operations where that one takes at
+    /// most 393.
     ///
     /// A split stands for its scalar on the curve, where the endomorphism is the multiplication
     /// by `LAMBDA`, and nowhere else. So the split is taken for points of the curve, which is
@@ -231,7 +231,8 @@ fn scalar(be_bytes: &[u8]) -> Option<U256> {
 /// The host supplies it, so it is the prover's to choose: an answer that is not a split of `k`
 /// panics. One that is gives the product of `k`, whichever of the splits of `k` it is.
 fn split(k: &U256) -> Split {
-    parse_split(k, &ask_host(k)).expect("the host's split of the scalar fails its check")
+    parse_split(k, &ask_host(k))
+        .expect("the host's split of the scalar fails its check: does the prover serve fd 16?")
 }
 
 /// The split an answer holds, if it holds one of `k`: a byte of signs, bit 0 for `k1` and bit 1
@@ -262,8 +263,9 @@ fn parse_split(k: &U256, answer: &[u8]) -> Option<Split> {
     (add_mod(&k1, &k2_lambda, &ORDER) == *k).then_some(Split { negative, halves })
 }
 
-/// The host's split of `k`, big-endian in 32 bytes and below the order: see
-/// `hook_secp256k1_glv` in `pico-vm`.
+/// Asks the host for a split of `k`, which is below the order, and returns its answer unchecked.
+/// The request is `k`, big-endian in 32 bytes: see `hook_secp256k1_glv` in `pico-vm`. It is
+/// written inside an unconstrained block, and the answer is the next element of the input.
 #[cfg(not(test))]
 fn ask_host(k: &U256) -> Vec<u8> {
     let mut request = [0; 32];
@@ -281,6 +283,9 @@ fn ask_host(k: &U256) -> Vec<u8> {
     crate::io::read_vec()
 }
 
+// A unit test has no syscalls to link, so it answers for the host, and below for the
+// multiplication precompile, itself. `tests/linear_combination.rs` runs the two functions of
+// this file on models of the syscalls.
 #[cfg(test)]
 use tests::ask_host;
 
@@ -967,7 +972,8 @@ mod tests {
     }
 }
 
-/// `GENERATOR_MULTIPLES[i]` is `i * G`.
+/// `GENERATOR_MULTIPLES[i]` is `i * G`. `the_constant_table_holds_the_generators_multiples` checks
+/// it against the curve in integers.
 static GENERATOR_MULTIPLES: crate::utils::Multiples<Secp256k1Point> = [
     Secp256k1Point(WeierstrassPoint::Infinity),
     Secp256k1Point(WeierstrassPoint::Affine([
@@ -1122,7 +1128,8 @@ static GENERATOR_MULTIPLES: crate::utils::Multiples<Secp256k1Point> = [
     ])),
 ];
 
-/// `OPPOSITE_MULTIPLES[i]` is `i * (-G)`.
+/// `OPPOSITE_MULTIPLES[i]` is `i * (-G)`. `the_generators_tables_are_its_multiples_and_their_images`
+/// checks this table and the two after it against `GENERATOR_MULTIPLES`.
 static OPPOSITE_MULTIPLES: crate::utils::Multiples<Secp256k1Point> = [
     Secp256k1Point(WeierstrassPoint::Infinity),
     Secp256k1Point(WeierstrassPoint::Affine([

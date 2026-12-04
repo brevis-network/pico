@@ -219,9 +219,9 @@ mod tests {
     }
 
     /// Whatever the split, short or not, the product is that of the scalar it is a split of:
-    /// every point, every pair of halves up to two windows and a bit, every pair of signs. A
-    /// group this small makes the accumulator meet the identity, a table entry and its opposite
-    /// all the time.
+    /// every point, both halves from 0 to 39, which reach into the second window, every pair of
+    /// signs. A group this small makes the accumulator meet the identity, a table entry and its
+    /// opposite all the time.
     #[test]
     fn every_split_gives_the_product_of_its_scalar() {
         let points = small_curve();

@@ -91,7 +91,7 @@ pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
     ///
     /// Both products go into one accumulator, so a doubling serves both scalars, and the bits are
     /// taken four at a time, each window adding one of the first fifteen multiples of its point.
-    /// For 256-bit scalars that is at most 408 curve operations.
+    /// For 256-bit scalars that is at most 407 curve operations.
     fn multi_scalar_multiplication(
         a_bits_le: &[bool],
         a: Self,
@@ -110,7 +110,8 @@ pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
     /// Computes `k * a + l * b` for scalars given as big-endian bytes, at most 32 each. This is
     /// the entry of the ECDSA arithmetic. Panics: If a scalar has more than 32 bytes.
     ///
-    /// It runs the loop of [`Self::multi_scalar_multiplication`] on the scalars' 64 digits,
+    /// It runs the loop of [`Self::multi_scalar_multiplication`] on the scalars' 64 digits, with
+    /// [`Self::generator_multiples`] in place of a built table for a point that is the generator,
     /// unless the curve has a cheaper way, as secp256k1 does.
     fn linear_combination(k_be: &[u8], a: Self, l_be: &[u8], b: Self) -> Self {
         double_scalar_multiplication_be(k_be, &a, l_be, &b)
@@ -120,7 +121,7 @@ pub trait AffinePoint<const N: usize>: Clone + Sized + 'static {
 /// The digits in base 16 of a scalar of at most 32 big-endian bytes, least significant first:
 /// the two halves of each byte. Panics: If the bytes have len > 32.
 #[inline]
-pub(crate) fn be_bytes_to_le_digits(be_bytes: &[u8]) -> [u8; 64] {
+fn be_bytes_to_le_digits(be_bytes: &[u8]) -> [u8; 64] {
     assert!(be_bytes.len() <= 32);
     let mut digits = [0; 64];
     for (pair, byte) in digits
@@ -187,9 +188,9 @@ pub(crate) fn windowed_sum<const N: usize, P: AffinePoint<N>>(
     res
 }
 
-/// `k * a + l * b` for any point type, from the bits of `k` and `l`, least significant first:
-/// what [`AffinePoint::multi_scalar_multiplication`] does.
-pub(crate) fn double_scalar_multiplication<const N: usize, P: AffinePoint<N>>(
+/// `k * a + l * b` for any point type, from the bits of `k` and `l`, least significant first, four
+/// bits to a window: the body of [`AffinePoint::multi_scalar_multiplication`].
+fn double_scalar_multiplication<const N: usize, P: AffinePoint<N>>(
     a_bits_le: &[bool],
     a: P,
     b_bits_le: &[bool],
@@ -218,7 +219,9 @@ pub(crate) fn double_scalar_multiplication<const N: usize, P: AffinePoint<N>>(
 
 /// `k * a + l * b` for any point type, from `k` and `l` as big-endian bytes, at most 32 each:
 /// what [`AffinePoint::linear_combination`] does unless the curve has a cheaper way. It makes the
-/// curve operations of [`double_scalar_multiplication`] on the scalars' 256 bits.
+/// curve operations of [`double_scalar_multiplication`] on the scalars' 256 bits, less the
+/// fourteen of a table for each point that is the generator of a curve with
+/// [`AffinePoint::generator_multiples`]. Panics: If a scalar has more than 32 bytes.
 pub(crate) fn double_scalar_multiplication_be<const N: usize, P: AffinePoint<N>>(
     k_be: &[u8],
     a: &P,
@@ -913,7 +916,7 @@ pub(crate) mod tests {
             assert_eq!(CURVE_OPERATIONS.get(), tables * 14 + loop_only);
         }
 
-        // The entry that takes bits builds both tables, as it did.
+        // The entry that takes bits builds both tables.
         CURVE_OPERATIONS.set(0);
         let ones = vec![true; 256];
         let product = LargeGroupPoint::multi_scalar_multiplication(&ones, g, &ones, b);
