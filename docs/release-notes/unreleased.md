@@ -105,6 +105,12 @@ fixtures at 30M gas.
   verifies or recovers a secp256k1 signature needs a prover with the hook. The split is asked
   for inside an unconstrained block, so such a guest cannot verify a secp256k1 signature inside
   an unconstrained block of its own; it already could not recover one there.
+- With the two entries above in `k256` and `p256`, `ecrecover` retires about 18% fewer
+  instructions again and makes about 36% fewer curve precompile calls, about 257 for a recovery
+  where it made about 400; `p256verify` retires about 9% fewer instructions. On RTX 5090s,
+  `ecrecover` proves in 12.7 s on four cards where it took 15.1 s, and in 36.6 s on one where it
+  took 42.5 s. `p256verify` proves in 53.6 s on one card where it took 58.2 s; on four, where its
+  latency is its emulation, it takes about 24 s as before.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
