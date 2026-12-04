@@ -192,3 +192,11 @@ fixtures at 30M gas.
   fixtures, 14% fewer field precompile events, 13% fewer chunks, and proving takes 14–15% less time
   on one GPU and 9% less on four. `pico-sdk` builds `bls12_381` for the host too, for its build
   script, at the commit it already pins. (#166)
+- **`tcmalloc` turns on `mmap-memory`.** tcmalloc's `calloc` writes every page of a large zeroed
+  allocation, so under it every page of the emulator's memories was resident from the moment they
+  were made, whether the guest touched it or not. `mmap-memory` maps them, and only the pages a
+  guest touches are resident. A build that turns on `tcmalloc` and not `mmap-memory`, as Ere's
+  Pico server does, now gets the mapping. With the reth stateless guest on four RTX 5090s, the
+  host's peak falls by about 41 GiB on three precompile-heavy fixtures at 30M gas (BLS12-381
+  pairing 64.5 to 23.3 GiB, BN254 pairing 72.5 to 31.3, KZG point evaluation 91.0 to 50.0), and
+  proving takes 4–10% less time. (#157)
