@@ -16,7 +16,7 @@ use crate::{
             code_range::CodeRangeCols,
             field::{
                 field_lt::FieldLtCols,
-                field_op::{FieldOpCols, FieldOperation},
+                field_op::{FieldOpCols, LimbExpr},
             },
             syscall_addr::SyscallAddrGadget,
             utils::{
@@ -118,10 +118,8 @@ where
     pub y_addrs: Array<AddrAddGadget<F>, P::WordsCurvePoint>,
     pub x_access: Array<MemoryWriteColsU8<F>, P::WordsCurvePoint>,
     pub y_access: Array<MemoryReadColsU8<F>, P::WordsCurvePoint>,
-    pub(crate) a0_mul_b0: FieldOpCols<F, P>,
-    pub(crate) a1_mul_b1: FieldOpCols<F, P>,
-    pub(crate) a0_mul_b1: FieldOpCols<F, P>,
-    pub(crate) a1_mul_b0: FieldOpCols<F, P>,
+    /// `c0 = a0 * b0 - a1 * b1` and `c1 = a0 * b1 + a1 * b0`, one equation each,
+    /// [`Fp2MulChip::populate_field_ops`] gives them.
     pub(crate) c0: FieldOpCols<F, P>,
     pub(crate) c1: FieldOpCols<F, P>,
     pub(crate) c0_range: FieldLtCols<F, P>,
@@ -142,7 +140,15 @@ where
         }
     }
 
-    fn populate_field_ops(
+    /// Populates the two equations, `(a0 + a1 u) * (b0 + b1 u) = c0 + c1 u` with `u^2 = -1` and
+    /// `p` the modulus:
+    ///
+    /// - `c0 = a0 * b0 - a1 * b1`, offset by `p^2`,
+    /// - `c1 = a0 * b1 + a1 * b0`, offset by `p`,
+    ///
+    /// each modulo `p`, as an integer multiple of `p` that with every value below `p` is not
+    /// negative. [`Air::eval`] constrains the same expressions.
+    pub(crate) fn populate_field_ops(
         blu_events: &mut impl ByteRecordBehavior,
         cols: &mut Fp2MulCols<F, P>,
         p_x: BigUint,
@@ -167,48 +173,18 @@ where
             assert!(*v < modulus, "fp2 coordinate {name} must be < modulus");
         }
 
-        let a0_mul_b0 = cols.a0_mul_b0.populate_with_modulus(
-            blu_events,
-            &p_x,
-            &q_x,
-            &modulus,
-            FieldOperation::Mul,
-        );
-        let a1_mul_b1 = cols.a1_mul_b1.populate_with_modulus(
-            blu_events,
-            &p_y,
-            &q_y,
-            &modulus,
-            FieldOperation::Mul,
-        );
-        let a0_mul_b1 = cols.a0_mul_b1.populate_with_modulus(
-            blu_events,
-            &p_x,
-            &q_y,
-            &modulus,
-            FieldOperation::Mul,
-        );
-        let a1_mul_b0 = cols.a1_mul_b0.populate_with_modulus(
-            blu_events,
-            &p_y,
-            &q_x,
-            &modulus,
-            FieldOperation::Mul,
-        );
-        let c0 = cols.c0.populate_with_modulus(
-            blu_events,
-            &a0_mul_b0,
-            &a1_mul_b1,
-            &modulus,
-            FieldOperation::Sub,
-        );
-        let c1 = cols.c1.populate_with_modulus(
-            blu_events,
-            &a0_mul_b1,
-            &a1_mul_b0,
-            &modulus,
-            FieldOperation::Add,
-        );
+        let limbs = LimbExpr::<F>::limbs::<P>;
+        let m = LimbExpr::<F>::modulus::<P>();
+        let c0 = (&p_x * &q_x + &modulus * &modulus - &p_y * &q_y) % &modulus;
+        let c1 = (&p_x * &q_y + &p_y * &q_x) % &modulus;
+        let (a0, a1, b0, b1) = (limbs(&p_x), limbs(&p_y), limbs(&q_x), limbs(&q_y));
+
+        // a0 * b0 + p^2 - a1 * b1 - c0, with p the modulus: not negative for operands below it.
+        let lhs = &(&(&(&a0 * &b0) + &(&m * &m)) - &(&a1 * &b1)) - &limbs(&c0);
+        cols.c0.populate_equation(blu_events, &c0, &lhs);
+        // a0 * b1 + a1 * b0 + p - c1
+        let lhs = &(&(&(&a0 * &b1) + &(&a1 * &b0)) + &m) - &limbs(&c1);
+        cols.c1.populate_equation(blu_events, &c1, &lhs);
         cols.c0_range.populate(blu_events, &c0, &modulus);
         cols.c1_range.populate(blu_events, &c1, &modulus);
     }
@@ -558,63 +534,15 @@ where
             .collect_vec();
         let p_modulus = Polynomial::from_coefficients(&modulus_coeffs);
 
-        {
-            local.a0_mul_b0.eval_with_modulus(
-                builder,
-                &p_x,
-                &q_x,
-                &p_modulus,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            local.a1_mul_b1.eval_with_modulus(
-                builder,
-                &p_y,
-                &q_y,
-                &p_modulus,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            local.c0.eval_with_modulus(
-                builder,
-                &local.a0_mul_b0.result,
-                &local.a1_mul_b1.result,
-                &p_modulus,
-                FieldOperation::Sub,
-                local.is_real,
-            );
-        }
-
-        {
-            local.a0_mul_b1.eval_with_modulus(
-                builder,
-                &p_x,
-                &q_y,
-                &p_modulus,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            local.a1_mul_b0.eval_with_modulus(
-                builder,
-                &p_y,
-                &q_x,
-                &p_modulus,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            local.c1.eval_with_modulus(
-                builder,
-                &local.a0_mul_b1.result,
-                &local.a1_mul_b0.result,
-                &p_modulus,
-                FieldOperation::Add,
-                local.is_real,
-            );
-        }
+        // The equations `populate_field_ops` gives, each as `lhs = carry * p`.
+        let (a0, a1): (Polynomial<CB::Expr>, Polynomial<CB::Expr>) = (p_x.into(), p_y.into());
+        let (b0, b1): (Polynomial<CB::Expr>, Polynomial<CB::Expr>) = (q_x.into(), q_y.into());
+        let c0: Polynomial<CB::Expr> = local.c0.result.into();
+        let c1: Polynomial<CB::Expr> = local.c1.result.into();
+        let lhs = &(&(&(&a0 * &b0) + &(&p_modulus * &p_modulus)) - &(&a1 * &b1)) - &c0;
+        local.c0.eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&a0 * &b1) + &(&a1 * &b0)) + &p_modulus) - &c1;
+        local.c1.eval_equation(builder, lhs, local.is_real);
 
         let c0_result_limbs: Vec<CB::Expr> = local
             .c0
