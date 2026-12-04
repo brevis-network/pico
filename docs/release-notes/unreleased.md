@@ -51,6 +51,12 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above; the
   double-scalar multiplication of `pico-patch-libs` writes to it on secp256k1 (Performance,
   below).
+- **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
+  `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
+  On the snapshot pipeline, the default, each record is counted as the run hands it on and then
+  dropped, but records queue behind the counting, so the peak stays close to `estimate_cost`'s. On
+  Ethereum block 24006677, on 62 CPU cores of one NUMA node, it takes 34.8 s and 20.5 GiB at peak;
+  `execute_chunked` takes 9.4 s and `estimate_cost` 43.9 s and 23.9 GiB. (#184)
 
 ## Changed
 
