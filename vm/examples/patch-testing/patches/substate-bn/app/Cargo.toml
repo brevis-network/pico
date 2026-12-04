@@ -8,4 +8,4 @@ categories = { workspace = true }
 
 [dependencies]
 pico-sdk = { workspace = true }
-substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "feb24d6ac4e4e67a9dd2ec019adf6b844e2849ad" } # pico-v3.2.1
+substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "c329cc3ad64a08c4d0d62bca7283ec06a8e470b2" } # perf/g1-mul-window
