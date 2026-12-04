@@ -156,3 +156,13 @@ fixtures at 30M gas.
   a 128-byte modulus 216k to 150k and a 512-byte one 2.87M to 1.68M; `mod_odd_256b_exp_1024`
   47.3M to 33.2M. A modulus of 33 to 64 bytes with a long exponent costs about what it did. A
   modulus of at most 256 bits runs on `UINT256_MUL` as before. (#155)
+- **Point evaluation against constant G2 points.** `zkvm_kzg_point_eval` checks
+  `e(C - [y]G1 + [z]π, -G2) · e(π, [τ]G2) = 1`, the same statement as before with `[z]π` moved to
+  the first pairing, so both G2 points are constants. `pico-sdk`'s build script prepares them for
+  the Miller loop on the host, and their lines are statics, through `bls12_381`'s new
+  `G2LineCoeffs` and `G2Prepared::from_line_coeffs`. A call no longer decompresses `[τ]G2`,
+  multiplies on G2, or computes the two points' lines; `[z]π - [y]G1` is one G1 MSM. Inputs are
+  refused as before. A call takes about 10% fewer cycles and cells; on the 30M point-evaluation
+  fixtures, 14% fewer field precompile events, 13% fewer chunks, and proving takes 14–15% less time
+  on one GPU and 9% less on four. `pico-sdk` builds `bls12_381` for the host too, for its build
+  script, at the commit it already pins. (#166)

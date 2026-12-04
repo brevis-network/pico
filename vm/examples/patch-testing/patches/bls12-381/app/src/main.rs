@@ -504,5 +504,62 @@ pub fn main() {
             assert_eq!(by_kzg_rs, by_sdk);
             commit_bytes(&[u8::from(by_kzg_rs)]);
         }
+
+        // c-kzg-4844 `verify_kzg_proof` cases the zkVM's MSM and decoding take other paths for:
+        // the identity as the proof (true, with z = 0), as both points (true, y = 0), a false one,
+        // and inputs that do not decode (a point off the curve, z at the modulus). Each commits
+        // the SDK's verdict, or 0xff where it fails, and kzg-rs gives the same.
+        let zero = "0000000000000000000000000000000000000000000000000000000000000000";
+        let infinity = "c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+        let cases: [(&str, &str, &str, &str); 5] = [
+            (
+                "a572cbea904d67468808c8eb50a9450c9721db309128012543902d0ac358a62ae28f75bb8f1c7c42c39a8c5529bf0f4e",
+                zero,
+                "0000000000000000000000000000000000000000000000000000000000000002",
+                infinity,
+            ),
+            (infinity, zero, zero, infinity),
+            (
+                "a421e229565952cfff4ef3517100a97da1d4fe57956fa50a442f92af03b1bf37adacc8ad4ed209b31287ea5bb94d9d06",
+                zero,
+                "50625ad853cc21ba40594f79591e5d35c445ecf9453014da6524c0cf6367c359",
+                infinity,
+            ),
+            (
+                "a421e229565952cfff4ef3517100a97da1d4fe57956fa50a442f92af03b1bf37adacc8ad4ed209b31287ea5bb94d9d06",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "1824b159acc5056f998c4fefecbc4ff55884b7fa0003480200000001fffffffe",
+                "8123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "8f59a8d2a1a625a17f3fea0fe5eb8c896db3764f3185481bc22f91b4aaffcca25f26936857bc3a7c2539ea8ec3a952b7",
+                "73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001",
+                "60f840641ec0d0c0d2b77b2d5a393b329442721fad05ab78c7b98f2aa3c20ec9",
+                "b30b3d1e4faccc380557792c9a0374d58fa286f5f75fea48870585393f890909cd3c53cfe4897e799fb211b4be531e43",
+            ),
+        ];
+        for (commitment, z, y, proof) in cases {
+            let (commitment, z, y, proof): ([u8; 48], [u8; 32], [u8; 32], [u8; 48]) =
+                (unhex(commitment), unhex(z), unhex(y), unhex(proof));
+            let by_kzg_rs = kzg_rs::KzgProof::verify_kzg_proof(
+                &kzg_rs::Bytes48::from_slice(&commitment).unwrap(),
+                &kzg_rs::Bytes32::from_slice(&z).unwrap(),
+                &kzg_rs::Bytes32::from_slice(&y).unwrap(),
+                &kzg_rs::Bytes48::from_slice(&proof).unwrap(),
+                &settings,
+            )
+            .ok();
+            let mut verified = false;
+            let by_sdk =
+                match unsafe { zkvm_kzg_point_eval(&commitment, &z, &y, &proof, &mut verified) } {
+                    ZKVM_EOK => Some(verified),
+                    status => {
+                        assert_eq!(status, ZKVM_EFAIL);
+                        None
+                    }
+                };
+            assert_eq!(by_kzg_rs, by_sdk);
+            commit_bytes(&[by_sdk.map_or(0xff, u8::from)]);
+        }
     }
 }
