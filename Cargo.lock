@@ -2834,14 +2834,14 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18#73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=576d4703d793c2d2a68fd0caf52c465d27b56585#576d4703d793c2d2a68fd0caf52c465d27b56585"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
  "elliptic-curve",
  "getrandom 0.2.17",
  "hex",
- "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=a56d10852397deeac2d1cb2d8a93448c3e351d8d)",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=2a80e6db02db402e2722e651749d757348b7f4b6)",
  "sha2",
 ]
 
@@ -3293,13 +3293,13 @@ dependencies = [
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
  "getrandom 0.2.17",
  "hex",
- "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=a56d10852397deeac2d1cb2d8a93448c3e351d8d)",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=2a80e6db02db402e2722e651749d757348b7f4b6)",
  "primeorder 0.13.1",
  "sha2",
 ]
@@ -3831,6 +3831,16 @@ dependencies = [
 [[package]]
 name = "pico-patch-libs"
 version = "3.2.0"
+source = "git+https://github.com/brevis-network/pico?rev=2a80e6db02db402e2722e651749d757348b7f4b6#2a80e6db02db402e2722e651749d757348b7f4b6"
+dependencies = [
+ "bincode",
+ "elliptic-curve",
+ "serde",
+]
+
+[[package]]
+name = "pico-patch-libs"
+version = "3.2.0"
 source = "git+https://github.com/brevis-network/pico?rev=a56d10852397deeac2d1cb2d8a93448c3e351d8d#a56d10852397deeac2d1cb2d8a93448c3e351d8d"
 dependencies = [
  "bincode",
@@ -3882,11 +3892,11 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
  "hex",
- "k256 0.13.4 (git+https://github.com/brevis-network/elliptic-curves?rev=73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18)",
+ "k256 0.13.4 (git+https://github.com/brevis-network/elliptic-curves?rev=576d4703d793c2d2a68fd0caf52c465d27b56585)",
  "keccak 0.1.6",
  "lazy_static",
  "libm",
- "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901)",
+ "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121)",
  "p3-field",
  "p3-koala-bear",
  "p3-symmetric",
@@ -4100,7 +4110,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
 dependencies = [
  "elliptic-curve",
 ]

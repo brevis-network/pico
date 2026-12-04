@@ -66,7 +66,10 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   `rv64` branch. Their `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its
   own `[patch]` table needs this `pico-sdk`; and `bls12_381` and `substrate-bn` ask the `Fp2`
   hooks above, so a guest that inverts or takes a square root in `Fp2` needs a prover that has
-  them. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
+  them. `k256` and `p256` then pin a later commit of dev, with the double-scalar
+  multiplication below, and `k256` asks the secp256k1 hook above, so a guest that verifies or
+  recovers a secp256k1 signature needs a prover that has it. The guest ELFs committed under
+  `perf/bench_data` are not rebuilt for these pins.
   [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
 
 ## Fixed
@@ -92,17 +95,15 @@ fixtures at 30M gas.
   scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
   secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
   precompile calls fewer for a signature. In the `ecdsa-core` test guest these three save about
-  10,800 of the about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` take
-  this when their pins of `pico-patch-libs` move.
+  10,800 of the about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` pin a
+  commit that has them.
 - On secp256k1 that loop splits each scalar in two halves of 128 bits for the curve's
   endomorphism, with the split from the hook above: at most 265 curve precompile calls for a
   recovery or a verification, where the loop that takes the scalars whole makes at most 393.
   The split costs a recovery about 2,700 instructions and 20 calls of `UINT256_MUL`, a
-  precompile ECDSA on secp256k1 did not call. `k256` takes this when its pin of
-  `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature then
-  needs a prover with the hook. The split is asked for inside an unconstrained block, so such a
-  guest cannot verify a secp256k1 signature inside an unconstrained block of its own; it already
-  could not recover one there.
+  precompile ECDSA on secp256k1 did not call. `k256` pins a commit that has it. The split is
+  asked for inside an unconstrained block, so a guest cannot verify a secp256k1 signature inside
+  an unconstrained block of its own; it already could not recover one there.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an

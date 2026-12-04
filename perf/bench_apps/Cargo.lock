@@ -2148,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18#73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=576d4703d793c2d2a68fd0caf52c465d27b56585#576d4703d793c2d2a68fd0caf52c465d27b56585"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
@@ -2476,7 +2476,7 @@ checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
@@ -2843,7 +2843,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=cf20d8d39448edaf9c2976ec6e1eaf670dac4901#cf20d8d39448edaf9c2976ec6e1eaf670dac4901"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=80d8837547d3407b1f87832a3c40c2203fda5121#80d8837547d3407b1f87832a3c40c2203fda5121"
 dependencies = [
  "elliptic-curve",
 ]
