@@ -1,7 +1,7 @@
 use super::PrecompileMemory;
-use ark_bls12_381::{Fq as Bls381Fq, Fq2 as Bls381Fq2};
-use ark_bn254::{Fq as Bn254Fq, Fq2 as Bn254Fq2};
-use ark_ff::{BigInt, PrimeField};
+use ark_bls12_381::{Fq2Config as Bls381Fq2Config, FqConfig as Bls381FqConfig};
+use ark_bn254::{Fq2Config as Bn254Fq2Config, FqConfig as Bn254FqConfig};
+use ark_ff::{BigInt, BigInteger, Fp, Fp2, Fp2Config, MontBackend, MontConfig, PrimeField};
 use ark_secp256k1::Fq as Secp256k1Fq;
 use hybrid_array::typenum::Unsigned;
 use pico_vm::chips::gadgets::{
@@ -28,8 +28,10 @@ pub fn fp_op<P: FpOpField>(
     // Dispatch based on field type to use appropriate limb size
     match P::FIELD_TYPE {
         FieldType::Secp256k1 => fp_op_secp256k1(core, op, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bn254 => fp_op_bn254(core, op, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bls381 => fp_op_bls381(core, op, x_ptr, y_ptr, clk, num_words),
+        FieldType::Bn254 => fp_op_limbs::<Bn254FqConfig, 4>(core, op, x_ptr, y_ptr, clk, num_words),
+        FieldType::Bls381 => {
+            fp_op_limbs::<Bls381FqConfig, 6>(core, op, x_ptr, y_ptr, clk, num_words)
+        }
     }
 }
 
@@ -66,74 +68,6 @@ fn fp_op_secp256k1(
     core.write_mem_dword_span_at_clk(x_ptr, &result_dwords[..num_dwords], clk + 1);
 }
 
-fn fp_op_bn254(
-    core: &mut impl PrecompileMemory,
-    op: FieldOperation,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 4];
-    let mut y_buf = [0u64; 4];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let a_bytes = dwords_to_bytes(&x_buf[..num_dwords]);
-    let b_bytes = dwords_to_bytes(&y_buf[..num_dwords]);
-    let a = Bn254Fq::from_le_bytes_mod_order(&a_bytes);
-    let b = Bn254Fq::from_le_bytes_mod_order(&b_bytes);
-
-    let result = match op {
-        FieldOperation::Add => a + b,
-        FieldOperation::Sub => a - b,
-        FieldOperation::Mul => a * b,
-        _ => panic!("Unsupported operation"),
-    };
-
-    let result_words = fq_to_words_32(result);
-    let result_dwords = pack_words_to_packed_dwords(&result_words[..num_words * 2]);
-    core.write_mem_dword_span_at_clk(x_ptr, &result_dwords, clk + 1);
-}
-
-fn fp_op_bls381(
-    core: &mut impl PrecompileMemory,
-    op: FieldOperation,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 6];
-    let mut y_buf = [0u64; 6];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let a_bytes = dwords_to_bytes(&x_buf[..num_dwords]);
-    let b_bytes = dwords_to_bytes(&y_buf[..num_dwords]);
-    let a = Bls381Fq::from_le_bytes_mod_order(&a_bytes);
-    let b = Bls381Fq::from_le_bytes_mod_order(&b_bytes);
-
-    let result = match op {
-        FieldOperation::Add => a + b,
-        FieldOperation::Sub => a - b,
-        FieldOperation::Mul => a * b,
-        _ => panic!("Unsupported operation"),
-    };
-
-    let result_words = fq_to_words_48(result);
-    let result_dwords = pack_words_to_packed_dwords(&result_words[..num_words * 2]);
-    core.write_mem_dword_span_at_clk(x_ptr, &result_dwords, clk + 1);
-}
-
 /// Field operation (Fp2 Add/Sub) syscall implementation with span operations.
 #[inline(always)]
 pub fn fp2_addsub<P: FpOpField>(
@@ -153,8 +87,12 @@ pub fn fp2_addsub<P: FpOpField>(
     // Dispatch based on field type
     match P::FIELD_TYPE {
         FieldType::Secp256k1 => fp2_addsub_secp256k1(core, op, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bn254 => fp2_addsub_bn254(core, op, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bls381 => fp2_addsub_bls381(core, op, x_ptr, y_ptr, clk, num_words),
+        FieldType::Bn254 => {
+            fp2_op_limbs::<Bn254FqConfig, Bn254Fq2Config, 4>(core, op, x_ptr, y_ptr, clk, num_words)
+        }
+        FieldType::Bls381 => fp2_op_limbs::<Bls381FqConfig, Bls381Fq2Config, 6>(
+            core, op, x_ptr, y_ptr, clk, num_words,
+        ),
     }
 }
 
@@ -167,48 +105,6 @@ fn fp2_addsub_secp256k1(
     _num_words: usize,
 ) {
     panic!("secp256k1 does not use Fp2");
-}
-
-fn fp2_addsub_bn254(
-    core: &mut impl PrecompileMemory,
-    op: FieldOperation,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 8];
-    let mut y_buf = [0u64; 8];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let half = num_dwords / 2;
-    let ac0 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[..half]));
-    let ac1 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[half..num_dwords]));
-    let bc0 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[..half]));
-    let bc1 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[half..num_dwords]));
-
-    let a = Bn254Fq2::new(ac0, ac1);
-    let b = Bn254Fq2::new(bc0, bc1);
-
-    let result = match op {
-        FieldOperation::Add => a + b,
-        FieldOperation::Sub => a - b,
-        _ => panic!("Invalid operation"),
-    };
-
-    let c0_words = fq_to_words_32(result.c0);
-    let c1_words = fq_to_words_32(result.c1);
-    let mut result_buf = [0u64; 8];
-    result_buf[..half].copy_from_slice(&pack_words_to_packed_dwords(&c0_words[..half * 2]));
-    result_buf[half..num_dwords]
-        .copy_from_slice(&pack_words_to_packed_dwords(&c1_words[..half * 2]));
-
-    core.write_mem_dword_span_at_clk(x_ptr, &result_buf[..num_dwords], clk + 1);
 }
 
 /// Field operation (Fp2 Mul) syscall implementation with span operations.
@@ -225,8 +121,22 @@ pub fn fp2_mul<P: FpOpField>(core: &mut impl PrecompileMemory, x_ptr: u64, y_ptr
     // Dispatch based on field type
     match P::FIELD_TYPE {
         FieldType::Secp256k1 => fp2_mul_secp256k1(core, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bn254 => fp2_mul_bn254(core, x_ptr, y_ptr, clk, num_words),
-        FieldType::Bls381 => fp2_mul_bls381(core, x_ptr, y_ptr, clk, num_words),
+        FieldType::Bn254 => fp2_op_limbs::<Bn254FqConfig, Bn254Fq2Config, 4>(
+            core,
+            FieldOperation::Mul,
+            x_ptr,
+            y_ptr,
+            clk,
+            num_words,
+        ),
+        FieldType::Bls381 => fp2_op_limbs::<Bls381FqConfig, Bls381Fq2Config, 6>(
+            core,
+            FieldOperation::Mul,
+            x_ptr,
+            y_ptr,
+            clk,
+            num_words,
+        ),
     }
 }
 
@@ -240,119 +150,6 @@ fn fp2_mul_secp256k1(
     panic!("secp256k1 does not use Fp2");
 }
 
-fn fp2_mul_bn254(
-    core: &mut impl PrecompileMemory,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 8];
-    let mut y_buf = [0u64; 8];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let half = num_dwords / 2;
-    let ac0 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[..half]));
-    let ac1 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[half..num_dwords]));
-    let bc0 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[..half]));
-    let bc1 = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[half..num_dwords]));
-
-    let a = Bn254Fq2::new(ac0, ac1);
-    let b = Bn254Fq2::new(bc0, bc1);
-    let result = a * b;
-
-    let c0_words = fq_to_words_32(result.c0);
-    let c1_words = fq_to_words_32(result.c1);
-    let mut result_buf = [0u64; 8];
-    result_buf[..half].copy_from_slice(&pack_words_to_packed_dwords(&c0_words[..half * 2]));
-    result_buf[half..num_dwords]
-        .copy_from_slice(&pack_words_to_packed_dwords(&c1_words[..half * 2]));
-
-    core.write_mem_dword_span_at_clk(x_ptr, &result_buf[..num_dwords], clk + 1);
-}
-
-fn fp2_addsub_bls381(
-    core: &mut impl PrecompileMemory,
-    op: FieldOperation,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 12];
-    let mut y_buf = [0u64; 12];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let half = num_dwords / 2;
-    let ac0 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[..half]));
-    let ac1 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[half..num_dwords]));
-    let bc0 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[..half]));
-    let bc1 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[half..num_dwords]));
-
-    let a = Bls381Fq2::new(ac0, ac1);
-    let b = Bls381Fq2::new(bc0, bc1);
-    let result = match op {
-        FieldOperation::Add => a + b,
-        FieldOperation::Sub => a - b,
-        _ => panic!("Invalid operation"),
-    };
-
-    let c0_words = fq_to_words_48(result.c0);
-    let c1_words = fq_to_words_48(result.c1);
-    let mut result_buf = [0u64; 12];
-    result_buf[..half].copy_from_slice(&pack_words_to_packed_dwords(&c0_words[..half * 2]));
-    result_buf[half..num_dwords]
-        .copy_from_slice(&pack_words_to_packed_dwords(&c1_words[..half * 2]));
-
-    core.write_mem_dword_span_at_clk(x_ptr, &result_buf[..num_dwords], clk + 1);
-}
-
-fn fp2_mul_bls381(
-    core: &mut impl PrecompileMemory,
-    x_ptr: u64,
-    y_ptr: u64,
-    clk: u32,
-    num_words: usize,
-) {
-    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
-    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
-    let num_dwords = num_words;
-    let mut x_buf = [0u64; 12];
-    let mut y_buf = [0u64; 12];
-
-    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x_buf[..num_dwords]);
-    core.read_mem_dword_span_at_clk(y_ptr, &mut y_buf[..num_dwords], clk);
-
-    let half = num_dwords / 2;
-    let ac0 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[..half]));
-    let ac1 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&x_buf[half..num_dwords]));
-    let bc0 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[..half]));
-    let bc1 = Bls381Fq::from_le_bytes_mod_order(&dwords_to_bytes(&y_buf[half..num_dwords]));
-
-    let a = Bls381Fq2::new(ac0, ac1);
-    let b = Bls381Fq2::new(bc0, bc1);
-    let result = a * b;
-
-    let c0_words = fq_to_words_48(result.c0);
-    let c1_words = fq_to_words_48(result.c1);
-    let mut result_buf = [0u64; 12];
-    result_buf[..half].copy_from_slice(&pack_words_to_packed_dwords(&c0_words[..half * 2]));
-    result_buf[half..num_dwords]
-        .copy_from_slice(&pack_words_to_packed_dwords(&c1_words[..half * 2]));
-
-    core.write_mem_dword_span_at_clk(x_ptr, &result_buf[..num_dwords], clk + 1);
-}
-
 fn dwords_to_bytes(values: &[u64]) -> Vec<u8> {
     values
         .iter()
@@ -360,70 +157,314 @@ fn dwords_to_bytes(values: &[u64]) -> Vec<u8> {
         .collect::<Vec<u8>>()
 }
 
-fn pack_words_to_packed_dwords(words: &[u32]) -> Vec<u64> {
-    words
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u64::from(pair[0]) | (u64::from(pair[1]) << 32))
-        .collect()
+/// bn254 and bls12-381 elements in `N` 64-bit limbs, computed on the guest's limbs as they are:
+/// no byte vector and no conversion into or out of Montgomery form.
+///
+/// arkworks keeps an element `v` as the limbs of `v·R mod p`. Handing it the guest's limbs `a`
+/// unconverted makes it hold `a·R⁻¹`, and its arithmetic is exact on that value. Sums and
+/// differences keep the factor, so their limbs are `a ± b mod p`. A product holds `a·b·R⁻²`; one
+/// multiplication by the element held as `R²` (that is, `R`) makes it `a·b·R⁻¹`, whose limbs are
+/// `a·b mod p`. The result is canonical, as the interpreter's is.
+type Mont<C, const N: usize> = Fp<MontBackend<C, N>, N>;
+
+/// The guest's limbs reduced below the modulus (the interpreter reduces each operand first), held
+/// unconverted. Guest values are almost always canonical; the loop runs at most `2^(64N) / p` times.
+#[inline(always)]
+fn unconverted<C: MontConfig<N>, const N: usize>(limbs: [u64; N]) -> Mont<C, N> {
+    let mut value = BigInt(limbs);
+    while value >= C::MODULUS {
+        value.sub_with_borrow(&C::MODULUS);
+    }
+    Fp::new_unchecked(value)
 }
 
 #[inline(always)]
-fn fq_to_words_32<F: PrimeField<BigInt = BigInt<4>>>(value: F) -> [u32; 8] {
-    let limbs = value.into_bigint().0;
-    let mut words = [0u32; 8];
-    for (i, limb) in limbs.iter().enumerate() {
-        let lo = *limb as u32;
-        let hi = (*limb >> 32) as u32;
-        words[i * 2] = lo;
-        words[i * 2 + 1] = hi;
-    }
-    words
+fn fp_limbs<C: MontConfig<N>, const N: usize>(
+    op: FieldOperation,
+    x: [u64; N],
+    y: [u64; N],
+) -> [u64; N] {
+    let (a, b) = (unconverted::<C, N>(x), unconverted::<C, N>(y));
+    let result = match op {
+        FieldOperation::Add => a + b,
+        FieldOperation::Sub => a - b,
+        FieldOperation::Mul => a * b * Mont::<C, N>::new_unchecked(C::R2),
+        _ => panic!("Unsupported operation"),
+    };
+    result.0 .0
 }
 
 #[inline(always)]
-fn fq_to_words_48<F: PrimeField<BigInt = BigInt<6>>>(value: F) -> [u32; 12] {
-    let limbs = value.into_bigint().0;
-    let mut words = [0u32; 12];
-    for (i, limb) in limbs.iter().enumerate() {
-        let lo = *limb as u32;
-        let hi = (*limb >> 32) as u32;
-        words[i * 2] = lo;
-        words[i * 2 + 1] = hi;
-    }
-    words
+fn fp2_limbs<C: MontConfig<N>, P: Fp2Config<Fp = Mont<C, N>>, const N: usize>(
+    op: FieldOperation,
+    [x0, x1]: [[u64; N]; 2],
+    [y0, y1]: [[u64; N]; 2],
+) -> [[u64; N]; 2] {
+    let a = Fp2::<P>::new(unconverted(x0), unconverted(x1));
+    let b = Fp2::<P>::new(unconverted(y0), unconverted(y1));
+    let result = match op {
+        FieldOperation::Add => a + b,
+        FieldOperation::Sub => a - b,
+        FieldOperation::Mul => {
+            let mut product = a * b;
+            let r2 = Mont::<C, N>::new_unchecked(C::R2);
+            product.c0 *= r2;
+            product.c1 *= r2;
+            product
+        }
+        _ => panic!("Invalid operation"),
+    };
+    [result.c0.0 .0, result.c1.0 .0]
+}
+
+fn fp_op_limbs<C: MontConfig<N>, const N: usize>(
+    core: &mut impl PrecompileMemory,
+    op: FieldOperation,
+    x_ptr: u64,
+    y_ptr: u64,
+    clk: u32,
+    num_dwords: usize,
+) {
+    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
+    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
+    assert_eq!(num_dwords, N);
+    let mut x = [0u64; N];
+    let mut y = [0u64; N];
+    core.read_mem_dword_span_snapshot_syscall(x_ptr, &mut x);
+    core.read_mem_dword_span_at_clk(y_ptr, &mut y, clk);
+    core.write_mem_dword_span_at_clk(x_ptr, &fp_limbs::<C, N>(op, x, y), clk + 1);
+}
+
+/// An fp2 element in guest memory is `c0` then `c1`, `N` dwords each.
+fn fp2_op_limbs<C: MontConfig<N>, P: Fp2Config<Fp = Mont<C, N>>, const N: usize>(
+    core: &mut impl PrecompileMemory,
+    op: FieldOperation,
+    x_ptr: u64,
+    y_ptr: u64,
+    clk: u32,
+    num_dwords: usize,
+) {
+    assert!(x_ptr.is_multiple_of(8), "x_ptr is unaligned");
+    assert!(y_ptr.is_multiple_of(8), "y_ptr is unaligned");
+    assert_eq!(num_dwords, 2 * N);
+    let mut x = [[0u64; N]; 2];
+    let mut y = [[0u64; N]; 2];
+    core.read_mem_dword_span_snapshot_syscall(x_ptr, x.as_flattened_mut());
+    core.read_mem_dword_span_at_clk(y_ptr, y.as_flattened_mut(), clk);
+    let result = fp2_limbs::<C, P, N>(op, x, y);
+    core.write_mem_dword_span_at_clk(x_ptr, result.as_flattened(), clk + 1);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{dwords_to_bytes, fq_to_words_32, fq_to_words_48, pack_words_to_packed_dwords};
-    use ark_bls12_381::{Fq as Bls381Fq, Fq2 as Bls381Fq2};
-    use ark_bn254::Fq as Bn254Fq;
-    use ark_ff::PrimeField;
+    //! The fixed-limb handlers against the arithmetic they replace (arkworks through bytes and
+    //! Montgomery form) and against the interpreter's (`BigUint`, each operand reduced first),
+    //! which the replay workers run. `FIELD_LIMBS_CASES` sets the random cases per operation and
+    //! field (default 20,000).
+    use super::*;
+    use num::{BigUint, One, Zero};
 
-    #[test]
-    fn a_bn254_field_element_round_trips_through_packed_dwords() {
-        let value = Bn254Fq::from(0x1234_5678_u64) * Bn254Fq::from(0x0102_0304_u64);
-        let words = fq_to_words_32(value);
-        let dwords = pack_words_to_packed_dwords(&words);
-        let round_trip = Bn254Fq::from_le_bytes_mod_order(&dwords_to_bytes(&dwords));
+    const OPS: [FieldOperation; 3] = [
+        FieldOperation::Add,
+        FieldOperation::Sub,
+        FieldOperation::Mul,
+    ];
 
-        assert_eq!(round_trip, value);
+    /// Today's handler arithmetic, as it was before the fixed limbs.
+    fn ark_fp<F: PrimeField<BigInt = BigInt<N>>, const N: usize>(
+        op: FieldOperation,
+        x: [u64; N],
+        y: [u64; N],
+    ) -> [u64; N] {
+        let a = F::from_le_bytes_mod_order(&dwords_to_bytes(&x));
+        let b = F::from_le_bytes_mod_order(&dwords_to_bytes(&y));
+        let result = match op {
+            FieldOperation::Add => a + b,
+            FieldOperation::Sub => a - b,
+            FieldOperation::Mul => a * b,
+            _ => unreachable!(),
+        };
+        result.into_bigint().0
+    }
+
+    fn ark_fp2<P: Fp2Config, const N: usize>(
+        op: FieldOperation,
+        [x0, x1]: [[u64; N]; 2],
+        [y0, y1]: [[u64; N]; 2],
+    ) -> [[u64; N]; 2]
+    where
+        P::Fp: PrimeField<BigInt = BigInt<N>>,
+    {
+        let fq = |limbs: [u64; N]| P::Fp::from_le_bytes_mod_order(&dwords_to_bytes(&limbs));
+        let a = Fp2::<P>::new(fq(x0), fq(x1));
+        let b = Fp2::<P>::new(fq(y0), fq(y1));
+        let result = match op {
+            FieldOperation::Add => a + b,
+            FieldOperation::Sub => a - b,
+            FieldOperation::Mul => a * b,
+            _ => unreachable!(),
+        };
+        [result.c0.into_bigint().0, result.c1.into_bigint().0]
+    }
+
+    fn big<const N: usize>(limbs: [u64; N]) -> BigUint {
+        BigUint::from_slice(
+            &limbs
+                .iter()
+                .flat_map(|d| [*d as u32, (*d >> 32) as u32])
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn limbs<const N: usize>(value: &BigUint) -> [u64; N] {
+        let mut out = [0u64; N];
+        for (o, d) in out.iter_mut().zip(value.to_u64_digits()) {
+            *o = d;
+        }
+        out
+    }
+
+    /// The interpreter's formula, `vm`'s `FpSyscall`.
+    fn interpreter(op: FieldOperation, a: &BigUint, b: &BigUint, p: &BigUint) -> BigUint {
+        let (a, b) = (a % p, b % p);
+        match op {
+            FieldOperation::Add => (a + b) % p,
+            FieldOperation::Sub => ((a + p) - b) % p,
+            FieldOperation::Mul => (a * b) % p,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Fp2 with `u² = -1`, both fields' non-residue.
+    fn interpreter_fp2(
+        op: FieldOperation,
+        [a0, a1]: [&BigUint; 2],
+        [b0, b1]: [&BigUint; 2],
+        p: &BigUint,
+    ) -> [BigUint; 2] {
+        match op {
+            FieldOperation::Mul => {
+                let (a0, a1, b0, b1) = (a0 % p, a1 % p, b0 % p, b1 % p);
+                [(&a0 * &b0 + p * p - &a1 * &b1) % p, (a0 * b1 + a1 * b0) % p]
+            }
+            _ => [interpreter(op, a0, b0, p), interpreter(op, a1, b1, p)],
+        }
+    }
+
+    /// splitmix64: fixed seed, no dependency.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// 0, 1, p − 1, p, p + 1, the largest multiple of p below 2^(64N) and its neighbours, and
+    /// 2^(64N) − 1.
+    fn edges<const N: usize>(p: &BigUint) -> Vec<[u64; N]> {
+        let top = (BigUint::one() << (64 * N)) - 1u32;
+        let k_p = &top / p * p;
+        [
+            BigUint::zero(),
+            BigUint::one(),
+            p - 1u32,
+            p.clone(),
+            p + 1u32,
+            &k_p - 1u32,
+            k_p.clone(),
+            &k_p + 1u32,
+            top,
+        ]
+        .iter()
+        .map(limbs::<N>)
+        .collect()
+    }
+
+    /// Half the draws below p (the guest's usual operand), half anywhere in 2^(64N).
+    fn draw<const N: usize>(rng: &mut Rng, p: &BigUint) -> [u64; N] {
+        let raw: [u64; N] = std::array::from_fn(|_| rng.next());
+        if rng.next() & 1 == 0 {
+            limbs(&(big(raw) % p))
+        } else {
+            raw
+        }
+    }
+
+    fn cases() -> usize {
+        std::env::var("FIELD_LIMBS_CASES").map_or(20_000, |v| v.parse().unwrap())
+    }
+
+    fn check_fp<C: MontConfig<N>, const N: usize>(seed: u64) {
+        let p = big(C::MODULUS.0);
+        let edges = edges::<N>(&p);
+        let mut rng = Rng(seed);
+        for op in OPS {
+            let pairs = edges
+                .iter()
+                .flat_map(|x| edges.iter().map(move |y| (*x, *y)))
+                .chain((0..cases()).map(|_| (draw::<N>(&mut rng, &p), draw::<N>(&mut rng, &p))))
+                .collect::<Vec<_>>();
+            for (x, y) in pairs {
+                let got = fp_limbs::<C, N>(op, x, y);
+                assert_eq!(
+                    got,
+                    ark_fp::<Mont<C, N>, N>(op, x, y),
+                    "{op:?} {x:x?} {y:x?}"
+                );
+                assert_eq!(got, limbs(&interpreter(op, &big(x), &big(y), &p)), "{op:?}");
+            }
+        }
+    }
+
+    fn check_fp2<C: MontConfig<N>, P: Fp2Config<Fp = Mont<C, N>>, const N: usize>(seed: u64) {
+        let p = big(C::MODULUS.0);
+        let edges = edges::<N>(&p);
+        let mut rng = Rng(seed);
+        for op in OPS {
+            // Every edge in each coordinate against a random partner, then random elements.
+            let mut pairs = Vec::new();
+            for e in &edges {
+                let mut r = || draw::<N>(&mut rng, &p);
+                pairs.push(([*e, r()], [r(), *e]));
+                pairs.push(([r(), *e], [*e, *e]));
+                pairs.push(([*e, *e], [r(), r()]));
+            }
+            for _ in 0..cases() {
+                let mut r = || draw::<N>(&mut rng, &p);
+                pairs.push(([r(), r()], [r(), r()]));
+            }
+            for (x, y) in pairs {
+                let got = fp2_limbs::<C, P, N>(op, x, y);
+                let ark = ark_fp2::<P, N>(op, x, y);
+                assert_eq!(got, ark, "{op:?} {x:x?} {y:x?}");
+                let want =
+                    interpreter_fp2(op, [&big(x[0]), &big(x[1])], [&big(y[0]), &big(y[1])], &p);
+                assert_eq!(got, [limbs(&want[0]), limbs(&want[1])], "{op:?}");
+            }
+        }
     }
 
     #[test]
-    fn a_bls12_381_fp2_element_round_trips_through_packed_dwords() {
-        let value = Bls381Fq2::new(Bls381Fq::from(3_u64), Bls381Fq::from(9_u64));
-        let c0 = fq_to_words_48(value.c0);
-        let c1 = fq_to_words_48(value.c1);
+    fn bn254_fp_on_fixed_limbs_equals_todays_handler_and_the_interpreter() {
+        check_fp::<Bn254FqConfig, 4>(1);
+    }
 
-        let mut dwords = pack_words_to_packed_dwords(&c0).to_vec();
-        dwords.extend(pack_words_to_packed_dwords(&c1));
-        let bytes = dwords_to_bytes(&dwords);
-        let (c0_bytes, c1_bytes) = bytes.split_at(bytes.len() / 2);
+    #[test]
+    fn bls12_381_fp_on_fixed_limbs_equals_todays_handler_and_the_interpreter() {
+        check_fp::<Bls381FqConfig, 6>(2);
+    }
 
-        assert_eq!(Bls381Fq::from_le_bytes_mod_order(c0_bytes), value.c0);
-        assert_eq!(Bls381Fq::from_le_bytes_mod_order(c1_bytes), value.c1);
+    #[test]
+    fn bn254_fp2_on_fixed_limbs_equals_todays_handler_and_the_interpreter() {
+        check_fp2::<Bn254FqConfig, Bn254Fq2Config, 4>(3);
+    }
+
+    #[test]
+    fn bls12_381_fp2_on_fixed_limbs_equals_todays_handler_and_the_interpreter() {
+        check_fp2::<Bls381FqConfig, Bls381Fq2Config, 6>(4);
     }
 }
