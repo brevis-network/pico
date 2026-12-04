@@ -2,7 +2,11 @@
 pico_sdk::entrypoint!(main);
 
 use alloy_primitives::{fixed_bytes, B256, B512};
-use k256::ecdsa::{Error, RecoveryId, Signature, VerifyingKey};
+use k256::{
+    ecdsa::{Error, RecoveryId, Signature, VerifyingKey},
+    elliptic_curve::Group,
+    ProjectivePoint,
+};
 use pico_patch_libs::{glv::EndomorphismPoint, secp256k1::Secp256k1Point, utils::AffinePoint};
 use std::hint::black_box;
 use tiny_keccak::{Hasher, Keccak};
@@ -42,6 +46,7 @@ pub fn main() {
     assert_eq!(addr, rec_addr);
 
     linear_combinations();
+    operators();
 }
 
 /// The 256 bits of a scalar, least significant first.
@@ -123,4 +128,86 @@ fn linear_combinations() {
             assert!(same(&split, &whole));
         }
     }
+}
+
+/// The operators of the point type on two ordinary pairs and on the pairs the curve's add
+/// precompile does not take (the identity on either side, a point twice, opposite points), then
+/// `double` and `sum`: each result against a multiple from the library's constant table.
+fn operators() {
+    let table = Secp256k1Point::generator_multiples().expect("secp256k1 has the table");
+    let multiple = |k: usize| ProjectivePoint {
+        inner: k256::AffinePoint { inner: table[k] },
+    };
+    // `==` compares coordinates and reads the identity's as zeros, so whether each side is the
+    // identity is compared first.
+    let same = |a: ProjectivePoint, b: ProjectivePoint| {
+        bool::from(a.is_identity()) == bool::from(b.is_identity()) && a == b
+    };
+    let identity = ProjectivePoint::identity();
+    let (g, two_g, three_g) = (multiple(1), multiple(2), multiple(3));
+    let (four_g, five_g) = (multiple(4), multiple(5));
+    assert!(same(g, ProjectivePoint::generator()));
+
+    // `a`, `b` and `a + b`.
+    let sums = [
+        (g, two_g, three_g),
+        (three_g, two_g, five_g),
+        (identity, g, g),
+        (g, identity, g),
+        (identity, identity, identity),
+        (g, g, two_g),
+        (two_g, two_g, four_g),
+        (g, -g, identity),
+        (-two_g, two_g, identity),
+    ];
+    for (a, b, sum) in sums {
+        // A point or an affine point on the right, owned or borrowed.
+        assert!(same(a + b, sum));
+        assert!(same(a + &b, sum));
+        assert!(same(a + b.to_affine(), sum));
+        assert!(same(a + &b.to_affine(), sum));
+
+        let mut c = a;
+        c += b;
+        assert!(same(c, sum));
+        let mut c = a;
+        c += &b;
+        assert!(same(c, sum));
+        let mut c = a;
+        c += b.to_affine();
+        assert!(same(c, sum));
+        let mut c = a;
+        c += &b.to_affine();
+        assert!(same(c, sum));
+
+        // The same sum as a difference: `a - (-b)`.
+        let d = -b;
+        assert!(same(a - d, sum));
+        assert!(same(a - &d, sum));
+        assert!(same(a - d.to_affine(), sum));
+        assert!(same(a - &d.to_affine(), sum));
+
+        let mut c = a;
+        c -= d;
+        assert!(same(c, sum));
+        let mut c = a;
+        c -= &d;
+        assert!(same(c, sum));
+        let mut c = a;
+        c -= d.to_affine();
+        assert!(same(c, sum));
+        let mut c = a;
+        c -= &d.to_affine();
+        assert!(same(c, sum));
+    }
+
+    assert!(same(g.double(), two_g));
+    assert!(same(two_g.double(), four_g));
+    assert!(same(identity.double(), identity));
+
+    let points = [g, g, g, two_g];
+    assert!(same(points.iter().sum(), five_g));
+    assert!(same(points.into_iter().sum(), five_g));
+    assert!(same([g, identity, -g].iter().sum(), identity));
+    assert!(same([g, -g].into_iter().sum(), identity));
 }

@@ -85,6 +85,15 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   repository that turns on `tcmalloc` (through `pico-prover/tcmalloc`, say) must now link with
   `-Wl,--wrap=pthread_create` on Linux, from its own `build.rs`: see the `pico-prover` crate docs.
   (#178)
+- The `+`, `-`, `+=` and `-=` of `pico_patch_libs::ecdsa::ProjectivePoint`, the point type `k256`
+  and `p256` give a guest, take every pair of points, with a point or an affine point on the
+  right. They called the curve's add precompile directly, which takes two points with different
+  x: with the identity on either side they panicked, and a point beside itself or its opposite
+  is not a pair that precompile takes. So `double` took no point, and `sum` no list but the empty
+  one. They now run the complete addition that scalar multiplication on the type already ran.
+  ECDSA recovery and verification never went through these operators. A guest takes this once
+  `k256` and `p256` move their pins of `pico-patch-libs` and `pico-sdk` its pins of the two;
+  until then it keeps the old operators. (#197)
 
 ## Performance
 
