@@ -200,3 +200,11 @@ fixtures at 30M gas.
   host's peak falls by about 41 GiB on three precompile-heavy fixtures at 30M gas (BLS12-381
   pairing 64.5 to 23.3 GiB, BN254 pairing 72.5 to 31.3, KZG point evaluation 91.0 to 50.0), and
   proving takes 4–10% less time. (#157)
+- **A block's Global tables are kept packed.** The host keeps every chunk's Global table from the
+  chunk's proof until the block's group proofs, and on a block that cuts many chunks, with
+  `mmap-memory` on, those tables are about half of the host's peak or more. Each table is now kept
+  zstd-packed, a frame to a column, packed on a thread of its own, and a block's group proofs find
+  their tables unpacked a few groups ahead. With the reth stateless guest at 30M gas, the host's
+  peak falls on one RTX 5090 from 47.8 to 19.7 GiB on KZG point evaluation, 29.5 to 17.7 on BN254
+  pairing and 20.0 to 13.9 on BLS12-381 pairing, and on four from 50.3 to 27.1, 30.7 to 28.2 and
+  23.8 to 19.9. Proving takes about as long, 2% less to 3% more. (#157)
