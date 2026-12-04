@@ -58,7 +58,7 @@ use {
 use crate::{
     artifact::{LoadedPayload, ProofArtifact},
     binding,
-    cost::CostEstimate,
+    cost::{CostEstimate, RowTally},
     error::ProveError,
     phase::Phase,
     proof::{digest_words, Payload, Proof},
@@ -653,6 +653,17 @@ impl ProverBuilder {
         self.emulate(stdin).map(CostEstimate::from_emulation)
     }
 
+    /// [`Self::execute_chunked`] and [`Self::estimate_cost`] from one emulation, with the same
+    /// results as the two calls. On the snapshot pipeline, the default, each record is counted as
+    /// the run hands it on and then dropped. Counting is slower than replay and the replayed records
+    /// queue behind it unbounded, so the peak can still approach `estimate_cost`'s. The serial path
+    /// keeps the run's records as `estimate_cost` does, and counts them once the run is over.
+    pub fn execute_with_cost(&self, stdin: Stdin) -> Result<(Execution, CostEstimate), ProveError> {
+        let (program, opts, path, registration) = self.emulation_setup()?;
+        let _lease = registration.lease()?;
+        execute_program_with_cost(program, opts, path, stdin)
+    }
+
     /// The emulation behind [`Self::execute_chunked`] and [`Self::estimate_cost`], with the options
     /// [`Self::build`] would give the prover.
     fn emulate(&self, stdin: Stdin) -> Result<Emulation, ProveError> {
@@ -1148,16 +1159,47 @@ fn execute_program(
     path: EmulationPath,
     stdin: Stdin,
 ) -> Result<Execution, ProveError> {
+    stream_program(program, opts, path, stdin, drop)
+}
+
+/// [`execute_program`]'s [`Execution`] and the [`CostEstimate`] [`emulate_program`]'s records
+/// give, from the one emulation: each record's rows are counted as it is handed on, and the
+/// record is then dropped.
+fn execute_program_with_cost(
+    program: Arc<Program>,
+    opts: EmulatorOpts,
+    path: EmulationPath,
+    stdin: Stdin,
+) -> Result<(Execution, CostEstimate), ProveError> {
+    let mut tally = RowTally::new();
+    let execution = stream_program(program, opts, path, stdin, |record| tally.add(record))?;
+    let cost = tally.finish(execution.cycles);
+    Ok((execution, cost))
+}
+
+/// [`execute_program`], each record handed to `on_record` once its precompile calls are counted.
+/// On the snapshot pipeline it gets them in chunk order as the run makes them; on the serial path,
+/// in the same order once the run is over.
+fn stream_program(
+    program: Arc<Program>,
+    opts: EmulatorOpts,
+    path: EmulationPath,
+    stdin: Stdin,
+    mut on_record: impl FnMut(EmulationRecord) + Send,
+) -> Result<Execution, ProveError> {
     let EmulationPath::Pipeline {
         workers,
         snapshot_main,
         replay_workers,
     } = path
     else {
-        return emulate_program(program, opts, path, stdin).map(|emulated| {
-            pico_vm::mle::ledger::drop_records(emulated.records);
-            emulated.execution
-        });
+        let emulated = emulate_program(program, opts, path, stdin)?;
+        for record in emulated.records {
+            on_record(record);
+        }
+        // Ends the ledger run, as dropping a prove's records does.
+        pico_vm::mle::ledger::drop_records(Vec::new());
+        return Ok(emulated.execution);
     };
     check_stdin(&stdin)?;
     let stdin = stdin.into_emulator_stdin();
@@ -1169,7 +1211,8 @@ fn execute_program(
     let mut calls = BTreeMap::new();
     let executed = std::panic::catch_unwind(AssertUnwindSafe(|| {
         riscv::emulate_with_pipeline_streaming(program, &stdin, opts, workers, |record| {
-            count_precompile_calls(&mut calls, &record)
+            count_precompile_calls(&mut calls, &record);
+            on_record(record);
         })
     }))
     .map_err(|payload| ProveError::EmulationAborted(panic_message(&*payload)))?
@@ -1555,6 +1598,12 @@ impl Prover {
     /// [`ProverBuilder::estimate_cost`] with this prover's options.
     pub fn estimate_cost(&self, stdin: Stdin) -> Result<CostEstimate, ProveError> {
         self.emulate(stdin).map(CostEstimate::from_emulation)
+    }
+
+    /// [`ProverBuilder::execute_with_cost`] with this prover's options.
+    pub fn execute_with_cost(&self, stdin: Stdin) -> Result<(Execution, CostEstimate), ProveError> {
+        let _lease = self.aot_registration.lease()?;
+        execute_program_with_cost(self.program.clone(), self.opts, self.emulation, stdin)
     }
 
     /// Prove to [`Phase::Combine`]: a single complete root proof over the whole execution, which a
