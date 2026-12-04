@@ -166,3 +166,14 @@ fixtures at 30M gas.
   fixtures, 14% fewer field precompile events, 13% fewer chunks, and proving takes 14–15% less time
   on one GPU and 9% less on four. `pico-sdk` builds `bls12_381` for the host too, for its build
   script, at the commit it already pins. (#166)
+- **Narrower Weierstrass and Fp2 multiplication chips.** The Weierstrass add and double chips and
+  the Fp2 multiplication chips no longer give every intermediate value its own field operation:
+  each constrains a few equations, `lhs = carry * p` with `lhs` a polynomial in byte limbs whose
+  products and sums are folded in (`FieldOpCols::eval_equation`). Add keeps the slope, the
+  inverse of `q.x - p.x`, `x3` and `y3`; double those and `p.x^2`; Fp2 multiplication `c0` and `c1`.
+  An equation's carry has its top limb a u16, as one with a product on each side reaches about
+  twice the modulus, and its witness lies within `2^15`. Columns, before and after: add 1607 to 851
+  on the 256-bit curves and 2407 to 1267 on BLS12-381, double 1741 to 859 and 2613 to 1283, Fp2
+  multiplication 1103 to 599 on BN254 and 1647 to 887 on BLS12-381. The AIRs change, so the
+  convert VKs of the shapes they are in move and the whitelist is rebuilt; the GPU prover's trace
+  generation moves with them (`pico-gpu`). (#170)
