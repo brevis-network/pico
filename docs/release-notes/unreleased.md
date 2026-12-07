@@ -142,6 +142,13 @@ fixtures at 30M gas.
   about 8,200. `zkvm_bn254_pairing` builds every G2 point through that check, and takes and
   refuses the same points as before. `ec_pairing_2_pair` retires about 30% fewer instructions
   again.
+- **`ECMUL` multiplies in place with a 4-bit window.** The `substrate-bn` that `pico-sdk` pins
+  multiplies a G1 point for `zkvm_bn254_g1_mul` on one accumulator that the curve precompiles
+  update in place, with no checks between the steps, and reads a scalar longer than 32 bits in
+  4-bit digits. It reduces the scalar by subtracting the group's order instead of through
+  `BigUint`. On the input of the 30M `bn128_mul` fixture a call takes 5,628 cycles where it took
+  51,986, and makes 321 curve precompile calls where it made 394. `AffineG1 * Fr` with a zero
+  scalar gives the point at infinity, where it panicked. (#194)
 - **Fewer field precompile calls for BLS12-381.** `pico-sdk` and `kzg-rs` pin a `bls12_381`
   whose field elements, inside the zkVM, hold their canonical value instead of their Montgomery
   form: a product is one `BLS12381_FP_MUL` or `BLS12381_FP2_MUL` where it was two or three, `Fp2`
