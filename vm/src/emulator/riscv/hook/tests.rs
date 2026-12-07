@@ -730,6 +730,100 @@ fn a_final_exponentiation_witness_satisfies_the_guests_equation() {
     assert!(seen.iter().filter(|seen| **seen).count() >= 2);
 }
 
+type Bn254FinalExpKnownAnswer = (&'static [(usize, u64)], u8, [&'static str; 12]);
+
+/// What the host answers for three elements whose final exponentiation is 1, `g^r` for a `g`
+/// with a few small coefficients, one for each `i`: `(g, i, c)`, `g` as the positions of its
+/// coefficients that are not 0 in the request's layout and their values, `c` as its twelve
+/// coefficients. The `bn` fork's tests hold the same three and pass them through the guest's
+/// check, so a change on either side to `w`, to the layout, or to which `c` the host picks fails
+/// one of the two. Computed in plain integers, apart from both.
+const BN254_FINAL_EXP_KNOWN_ANSWERS: [Bn254FinalExpKnownAnswer; 3] = [
+    (
+        &[(0, 1), (6, 1)],
+        0,
+        [
+            "2b54539a147ee962f043af46cd97fbeb4f6a097e501e79c3101c6f22c53f7928",
+            "00b952d8618256d5f2de0f7e5550ad78a9a0bae3499a5b0afd57a55a96df62d2",
+            "07915597dc0f05077f7b986123f4b9742fb1f16178f7fef5233111b323fcee0a",
+            "0a4d093ec7dffa3b6834a70cd1e930308cfee7bdda9339bd638190b6a00cc2a7",
+            "1febb932cec3b4929494a0d9df8f70211c4cafc858a09ab77be3f590adabe689",
+            "07ef2e7c016b3ee0778bdf8efe1eb763a43d7d2637425b88247c1b4ff424609c",
+            "0056b97bf35065a05495377433d20f6c4ac0f3558b3d6f903cde846cea1aa62c",
+            "07cdf7ee8cbd9b38b80650b4db1fbcbf0f7c030d6553af22b5fe8a20aefbf5d0",
+            "013fd9d20130bcf2a4bf2b63a04127ef5ec683341b10eb5ea029c047204f2135",
+            "29b9cddcb800808f7b2cfa8592b9a4567d81d8fefb6bdfecad9f851ba4d54a94",
+            "2291f1e5c167f9c79779a78c29e5ad7227d9146d045019e70077d1b8ad8cea41",
+            "27b621067ea3979af2b9fee28edf4010821a2cfc0f73f4373a2da5ded92ed239",
+        ],
+    ),
+    (
+        &[(0, 6), (6, 1), (8, 2)],
+        1,
+        [
+            "22736e63e3467ad29a5fd46b5ca02ea7d41ae6f819bb42e7b59c2fca9da5afaf",
+            "0cceb5c53558958df89136bbc8b77697027a2557886033518c80b165b4817f57",
+            "0e0cbb2409c4f293393cd1a6d6cd5187da03242451d305471927603e6e178c23",
+            "13415b3f0161709d33a4eb1e498517e7d6b9c9e0c543df675850cbd456b80b06",
+            "282a7afa5dccd41dc0fa617a427222e935c79d510ab1a3a2d2852fa69eb9bc95",
+            "06d6db992338eab8f5d614ed9e4904492a63d2502895120c9c05f1b805785b6d",
+            "12da688bdd4595d89043c189572d8fda3984eac23d2f231a30ea37c8cb3beca9",
+            "0afa7b2f2eb10331025d8814eb520ab2296bfd462176e359cc56a34932418301",
+            "0c6432533e926503a860362e444d92f2ae8a98956fb25964fc96e6cbdc9df992",
+            "26d87756ce7fa9bbcbae2287bdd8e7bcd88c2f00faf6542713fe83a211af9dab",
+            "1f84e3b89737f5c859a12de98616c460f459e552504d6fee181671e88380d4e0",
+            "002a4f32167d6207742a1806a173fbd30c9dc996ab4663177181b1630813ff22",
+        ],
+    ),
+    (
+        &[(0, 3), (1, 1), (6, 5)],
+        2,
+        [
+            "174c5d8b3672740153b60706f7846fd211349dc562e6132dc0463f51d299d472",
+            "11a358b0f7628134fa874ead4fa717c123127dbd967c01ef83350edb90a1e081",
+            "014354bfa56951021e7d9a945bd374a47a3b13c7560d7bfe5e2858ae8629c313",
+            "133b3647195af7fcc570129a599e0f76d534cb753a170b97c2c5fddf89a94713",
+            "0e94f84d457049c902ef656bbac941a497358fcd14a75b1b4f325fd173af4273",
+            "124d6ac69843225d8e6644cda517a2aa86efa9735e60489cd09b4174ee49dba1",
+            "11ff43a38ca9635a3a39a1a91f49f740de39e6f1d8232b732970e08c4e1996cb",
+            "102edc84068e3a95eaceb3c9342a5b183b225abce6890a6744e2f96c80165fa4",
+            "1b2f938e3d4db9aecb0119ccf059e716cd5d8efe113ce3ed8360be363960e47a",
+            "014c12cb2dd7324a8ecf3bc2f8e86b364a5141a4b684862a17592a0fba735e43",
+            "1cffeab4173c5b9b91766f4a5f3b481a4d489ca115f8b8710a0205131d54a61f",
+            "2ac350a042440451ff31581238699090cd57349da6c33bd0e7bc20211b1d1381",
+        ],
+    ),
+];
+
+#[test]
+fn the_final_exponentiation_hook_gives_its_known_answers() {
+    use ark_bn254::{Fq, Fq12, Fq2, Fq6, Fr};
+    use ark_ff::{BigInteger, Field, PrimeField};
+
+    let hook = default_hook_map()[&FD_BN254_FINAL_EXP];
+    for (g, i, c) in BN254_FINAL_EXP_KNOWN_ANSWERS {
+        let mut layout = vec![0; 384];
+        for &(position, value) in g {
+            layout[32 * position + 24..32 * (position + 1)].copy_from_slice(&value.to_be_bytes());
+        }
+        let fq = |k: usize| Fq::from_be_bytes_mod_order(&layout[32 * k..32 * (k + 1)]);
+        let fq2 = |k: usize| Fq2::new(fq(2 * k), fq(2 * k + 1));
+        let g = Fq12::new(
+            Fq6::new(fq2(0), fq2(1), fq2(2)),
+            Fq6::new(fq2(3), fq2(4), fq2(5)),
+        );
+        let f = g.pow(Fr::MODULUS);
+        let request: Vec<u8> = [f.c0, f.c1]
+            .into_iter()
+            .flat_map(|fq6| [fq6.c0, fq6.c1, fq6.c2])
+            .flat_map(|fq2| [fq2.c0, fq2.c1])
+            .flat_map(|fq| fq.into_bigint().to_bytes_be())
+            .collect();
+        let answer = [vec![1, i], unhex(&c.concat())].concat();
+        assert_eq!(hook(&request), vec![answer], "i = {i}");
+    }
+}
+
 fn bls12_381_element(x: u8) -> Vec<u8> {
     let mut buf = vec![0; 48];
     buf[47] = x;

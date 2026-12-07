@@ -51,6 +51,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above; the
   double-scalar multiplication of `pico-patch-libs` writes to it on secp256k1 (Performance,
   below).
+- **A host hook for a witness of BN254's final exponentiation**: fd 17 (`FD_BN254_FINAL_EXP`).
+  It answers an element `f` of `Fq12` with `c` and `i` such that
+  `f * w^i * c^(q^2) = c^(6x+2) * c^q * c^(q^3)`, for `w` a 27th root of unity, or with none;
+  they exist exactly when the final exponentiation of `f` is 1 (Novakovic and Eagen, "On Proving
+  Pairings", ePrint 2024/640). The guest checks the answer in proven code. A guest that writes to
+  this fd needs a prover with it, as for the `Fp2` hooks above. The hook runs inside the write
+  that asks it, for about 4 ms of host time on one core when there is a witness and 2 ms when
+  there is none.
 - **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
   `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
   On the snapshot pipeline, the default, each record is counted as the run hands it on and then
