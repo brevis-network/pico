@@ -78,6 +78,10 @@ pub fn fp2_addsub<P: FpOpField>(
 ) {
     assert!(x_ptr.is_multiple_of(4), "x_ptr is unaligned");
     assert!(y_ptr.is_multiple_of(4), "y_ptr is unaligned");
+    assert!(
+        matches!(op, FieldOperation::Add | FieldOperation::Sub),
+        "Invalid operation"
+    );
 
     use pico_vm::chips::gadgets::utils::field_params::FieldType;
 
@@ -167,8 +171,9 @@ fn dwords_to_bytes(values: &[u64]) -> Vec<u8> {
 /// `a·b mod p`. The result is canonical, as the interpreter's is.
 type Mont<C, const N: usize> = Fp<MontBackend<C, N>, N>;
 
-/// The guest's limbs reduced below the modulus (the interpreter reduces each operand first), held
-/// unconverted. Guest values are almost always canonical; the loop runs at most `2^(64N) / p` times.
+/// The guest's limbs reduced below the modulus, held unconverted. The interpreter's `Fp` ops reduce
+/// each operand first; its `Fp2` ops reduce only the result, which is the same value, except that
+/// its `Fp2` sub panics when a coordinate of `y` exceeds `x`'s by more than `p`. Guest values are almost always canonical; the loop runs at most `2^(64N) / p` times.
 #[inline(always)]
 fn unconverted<C: MontConfig<N>, const N: usize>(limbs: [u64; N]) -> Mont<C, N> {
     let mut value = BigInt(limbs);
@@ -258,8 +263,8 @@ fn fp2_op_limbs<C: MontConfig<N>, P: Fp2Config<Fp = Mont<C, N>>, const N: usize>
 #[cfg(test)]
 mod tests {
     //! The fixed-limb handlers against the arithmetic they replace (arkworks through bytes and
-    //! Montgomery form) and against the interpreter's (`BigUint`, each operand reduced first),
-    //! which the replay workers run. `FIELD_LIMBS_CASES` sets the random cases per operation and
+    //! Montgomery form) and against the interpreter's (`BigUint`), which the replay workers run,
+    //! on every operand it does not panic on. `FIELD_LIMBS_CASES` sets the random cases per operation and
     //! field (default 20,000).
     use super::*;
     use num::{BigUint, One, Zero};
@@ -335,19 +340,24 @@ mod tests {
         }
     }
 
-    /// Fp2 with `u² = -1`, both fields' non-residue.
+    /// The interpreter's formulas, `vm`'s `Fp2AddSubSyscall` and `Fp2MulSyscall`, with `u² = -1`,
+    /// both fields' non-residue. Add and sub take the operands unreduced; `None` where its sub
+    /// panics (a coordinate of `b` above `a`'s plus `p`).
     fn interpreter_fp2(
         op: FieldOperation,
         [a0, a1]: [&BigUint; 2],
         [b0, b1]: [&BigUint; 2],
         p: &BigUint,
-    ) -> [BigUint; 2] {
+    ) -> Option<[BigUint; 2]> {
         match op {
+            FieldOperation::Add => Some([(a0 + b0) % p, (a1 + b1) % p]),
+            FieldOperation::Sub if b0 > &(a0 + p) || b1 > &(a1 + p) => None,
+            FieldOperation::Sub => Some([(a0 + p - b0) % p, (a1 + p - b1) % p]),
             FieldOperation::Mul => {
-                let (a0, a1, b0, b1) = (a0 % p, a1 % p, b0 % p, b1 % p);
-                [(&a0 * &b0 + p * p - &a1 * &b1) % p, (a0 * b1 + a1 * b0) % p]
+                let (a0b0, a1b1) = ((a0 * b0) % p, (a1 * b1) % p);
+                Some([(p + a0b0 - a1b1) % p, ((a0 * b1) % p + (a1 * b0) % p) % p])
             }
-            _ => [interpreter(op, a0, b0, p), interpreter(op, a1, b1, p)],
+            _ => unreachable!(),
         }
     }
 
@@ -443,7 +453,9 @@ mod tests {
                 assert_eq!(got, ark, "{op:?} {x:x?} {y:x?}");
                 let want =
                     interpreter_fp2(op, [&big(x[0]), &big(x[1])], [&big(y[0]), &big(y[1])], &p);
-                assert_eq!(got, [limbs(&want[0]), limbs(&want[1])], "{op:?}");
+                if let Some(want) = want {
+                    assert_eq!(got, [limbs(&want[0]), limbs(&want[1])], "{op:?}");
+                }
             }
         }
     }
