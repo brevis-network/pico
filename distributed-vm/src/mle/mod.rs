@@ -847,6 +847,18 @@ mod group_tests {
             assert_eq!(waiting.join().unwrap(), None);
         });
         assert_eq!(ahead.next(5, 2), None);
+        // A phase that ends by unwinding closes too.
+        let unwound = std::sync::Arc::new(super::UnpackAhead::default());
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| unwound.next(5, 0));
+            let closing = super::CloseOnDrop(std::sync::Arc::clone(&unwound));
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _closing = closing;
+                panic!("the phase fails");
+            }));
+            assert!(ended.is_err());
+            assert_eq!(waiting.join().unwrap(), None);
+        });
         // Every group taken.
         let all = super::UnpackAhead::default();
         all.started();
@@ -885,6 +897,23 @@ struct UnpackState {
     started: usize,
     /// The group proofs are over, or will not run.
     closed: bool,
+}
+
+/// The threads that unpack Global tables ahead of the group proofs, two to a card, for the
+/// process ([`pico_vm::mle::machine::background`]).
+#[cfg(feature = "cuda")]
+static UNPACKERS: pico_vm::mle::machine::background::Workers =
+    pico_vm::mle::machine::background::Workers::new("unpack-global-tables");
+
+/// Closes an [`UnpackAhead`] when dropped.
+#[cfg(any(feature = "cuda", test))]
+struct CloseOnDrop(Arc<UnpackAhead>);
+
+#[cfg(any(feature = "cuda", test))]
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 #[cfg(any(feature = "cuda", test))]
@@ -992,21 +1021,24 @@ fn group_nodes_on_lanes(
     });
     // The tables are kept packed. Threads unpack them in group order, as many groups ahead of
     // the group proofs that have started as the machine has cards, so a card does not wait for
-    // its group's tables; two threads to a card keep up with the cards.
+    // its group's tables; two threads to a card keep up with the cards. A table no thread has
+    // reached is unpacked by its group proof.
     let ahead = Arc::new(UnpackAhead::default());
+    // Closed however this returns, so that no unpacker waits on a phase that is over.
+    let closing = CloseOnDrop(Arc::clone(&ahead));
     let cards = provers.len().max(1);
-    for unpacker in 0..2 * cards {
+    for _ in 0..2 * cards {
         let (groups, tables, ahead) = (groups.clone(), Arc::clone(&tables), Arc::clone(&ahead));
-        std::thread::Builder::new()
-            .name(format!("unpack-global-tables-{unpacker}"))
-            .spawn(move || {
-                while let Some(group) = ahead.next(groups.len(), cards) {
-                    for table in &tables[groups[group].clone()] {
-                        table.unpack_ahead();
-                    }
+        let unpack: pico_vm::mle::machine::background::Job = Box::new(move || {
+            while let Some(group) = ahead.next(groups.len(), cards) {
+                for table in &tables[groups[group].clone()] {
+                    table.unpack_ahead();
                 }
-            })
-            .expect("start a thread that unpacks the Global tables");
+            }
+        });
+        if UNPACKERS.run(2 * cards, unpack).is_err() {
+            break;
+        }
     }
     let group_pieces = groups.iter().cloned().map(|group| {
         let (provers, tables, ahead) =
@@ -1022,7 +1054,7 @@ fn group_nodes_on_lanes(
     let pieces = image.into_iter().chain(group_pieces).collect();
     let proved = prefix_on_lanes(lanes, pieces);
     // The unpackers stop here even if the run was drained before its group proofs started.
-    ahead.close();
+    drop(closing);
     let (mut proofs, times) = proved?;
     // Only the group proofs read the tables.
     drop(tables);

@@ -6,6 +6,8 @@
 /// AIR-trait wiring (preprocessed wrapper, `BaseAirWithPublicValues`, `PartitionedBaseAir`).
 pub mod air;
 pub mod apex;
+#[cfg(not(target_os = "zkvm"))]
+pub mod background;
 pub mod combine;
 // Compress prover: re-proves a complete combine root under the inner config at the compress
 // preset — the final compression layer, the proof that is handed out.

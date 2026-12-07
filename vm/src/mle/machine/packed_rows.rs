@@ -7,8 +7,8 @@
 //! Outside the zkVM the rows are kept compressed instead: each column's canonical values, through
 //! zstd, one frame per column. The columns are mostly chunk numbers, clocks, address limbs and
 //! kinds that repeat or climb slowly, and the tables of a point-evaluation block shrink about
-//! fourfold. A table is packed on a thread of its own, so the chunk's proof does not wait for it,
-//! and unpacked a column per task.
+//! fourfold. A table is packed on the [`PACKER`] thread, so the chunk's proof does not wait for
+//! it, and unpacked a column per task.
 //!
 //! An error here cannot pass a group proof over other rows: the group prover commits the unpacked
 //! rows again and holds them to the commitment the chunk's proof opened.
@@ -25,9 +25,9 @@ pub(crate) struct PackedRows {
     /// Set from `packing` the first time they are read, or at once if no thread packs them.
     #[cfg(not(target_os = "zkvm"))]
     columns: std::sync::OnceLock<Vec<Vec<u8>>>,
-    /// The thread packing the rows, until `columns` takes its frames.
+    /// Where the [`PACKER`] thread sends the frames, until `columns` takes them.
     #[cfg(not(target_os = "zkvm"))]
-    packing: std::sync::Mutex<Option<std::thread::JoinHandle<Vec<Vec<u8>>>>>,
+    packing: std::sync::Mutex<Option<std::sync::mpsc::Receiver<std::thread::Result<Frames>>>>,
     /// A guest build has no zstd, which is C; it keeps the rows as they are.
     #[cfg(target_os = "zkvm")]
     rows: RowMajorMatrix<Kb>,
@@ -40,9 +40,19 @@ pub(crate) struct PackedRows {
 #[cfg(not(target_os = "zkvm"))]
 const LEVEL: i32 = 1;
 
+/// A table's frames, one per column.
+#[cfg(not(target_os = "zkvm"))]
+type Frames = Vec<Vec<u8>>;
+
+/// The thread that packs the tables, one for the process. On a point-evaluation block on four
+/// GPUs, about nine tables a second come to it, of tens of MB each, at about 1.7 GB/s: it is
+/// busy about a fifth of the time.
+#[cfg(not(target_os = "zkvm"))]
+static PACKER: super::background::Workers = super::background::Workers::new("pack-global-table");
+
 #[cfg(not(target_os = "zkvm"))]
 impl PackedRows {
-    /// Starts packing `rows` on a thread of its own.
+    /// Queues `rows` for the [`PACKER`] thread.
     pub(crate) fn pack(rows: RowMajorMatrix<Kb>) -> Self {
         assert_eq!(
             rows.width(),
@@ -50,47 +60,44 @@ impl PackedRows {
             "a Global table is {TABLE_WIDTH} wide"
         );
         let rows = std::sync::Arc::new(rows);
-        let packing = {
+        let (frames, packing) = std::sync::mpsc::sync_channel(1);
+        let job = {
             let rows = std::sync::Arc::clone(&rows);
-            std::thread::Builder::new()
-                .name("pack-global-table".into())
-                .spawn(move || pack_columns(&rows))
+            Box::new(move || {
+                let packed =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pack_columns(&rows)));
+                // The table may be gone, its run stopped: nobody then reads the frames.
+                let _ = frames.send(packed);
+            })
         };
+        // A job that does not run is dropped, and the caller keeps the rows to fall back on.
+        let packing = PACKER.run(1, job).is_ok().then_some(packing);
         Self::packing_on(rows, packing)
     }
 
-    /// The rows, packed by `packing`, or on the calling thread if it did not start. A spawn that
-    /// fails drops its closure, so the caller keeps the rows to fall back on.
+    /// The rows, packed by the thread that sends them to `packing`, or on the calling thread if
+    /// there is none.
     fn packing_on(
         rows: std::sync::Arc<RowMajorMatrix<Kb>>,
-        packing: std::io::Result<std::thread::JoinHandle<Vec<Vec<u8>>>>,
+        packing: Option<std::sync::mpsc::Receiver<std::thread::Result<Frames>>>,
     ) -> Self {
         let height = rows.height();
         match packing {
-            Ok(packing) => Self {
+            Some(packing) => Self {
                 height,
                 columns: std::sync::OnceLock::new(),
                 packing: std::sync::Mutex::new(Some(packing)),
             },
             // Out of threads, say: the chunk's proof waits for the packing instead of failing.
-            Err(error) => {
-                static WARNED: std::sync::Once = std::sync::Once::new();
-                WARNED.call_once(|| {
-                    tracing::warn!(
-                        "no thread to pack a Global table on ({error}): the prover packs it, \
-                         and its chunk's proof waits"
-                    )
-                });
-                Self {
-                    height,
-                    columns: pack_columns(&rows).into(),
-                    packing: std::sync::Mutex::new(None),
-                }
-            }
+            None => Self {
+                height,
+                columns: pack_columns(&rows).into(),
+                packing: std::sync::Mutex::new(None),
+            },
         }
     }
 
-    /// The frames, waiting for the thread packing them the first time.
+    /// The frames, waiting for the [`PACKER`] thread the first time.
     fn columns(&self) -> &[Vec<u8>] {
         self.columns.get_or_init(|| {
             let packing = self
@@ -98,9 +105,10 @@ impl PackedRows {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
-                .expect("the frames are taken from their thread once");
+                .expect("the frames are taken from the packer once");
             packing
-                .join()
+                .recv()
+                .expect("the packer sends every table it takes its frames")
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
         })
     }
@@ -259,10 +267,7 @@ mod tests {
     #[test]
     fn rows_pack_on_the_callers_thread_when_none_starts() {
         let rows = table(1000);
-        let packed = PackedRows::packing_on(
-            std::sync::Arc::new(rows.clone()),
-            Err(std::io::Error::other("no threads")),
-        );
+        let packed = PackedRows::packing_on(std::sync::Arc::new(rows.clone()), None);
         assert!(packed.packing.lock().unwrap().is_none());
         assert!(packed.columns.get().is_some(), "packed before it returns");
         assert_eq!(packed.unpack(), rows);
