@@ -48,7 +48,15 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 - **A host hook for the split of a secp256k1 scalar**: fd 16 (`FD_SECP256K1_GLV`). It answers a
   scalar below the group order with two halves of at most 128 bits, `k1 + k2 * lambda = k` modulo
   the order, for the endomorphism of the curve. The guest checks the answer in proven code. A
-  guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above.
+  guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above; the
+  double-scalar multiplication of `pico-patch-libs` writes to it on secp256k1 (Performance,
+  below).
+- **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
+  `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
+  On the snapshot pipeline, the default, each record is counted as the run hands it on and then
+  dropped, but records queue behind the counting, so the peak stays close to `estimate_cost`'s. On
+  Ethereum block 24006677, on 62 CPU cores of one NUMA node, it takes 34.8 s and 20.5 GiB at peak;
+  `execute_chunked` takes 9.4 s and `estimate_cost` 43.9 s and 23.9 GiB. (#184)
 
 ## Changed
 
@@ -60,11 +68,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 - The patched curve crates `pico-sdk` links are pinned on the branches named after this release:
   `bls12_381` and `substrate-bn` on `pico-v3.2.1`, `k256` on `k256-pico-v3.2.1`, `p256` on
   `p256-pico-v3.2.1`. `perf/bench_apps` pins `kzg-rs` on `pico-v3.2.1-0.2.8`, where it takes the
-  same `bls12_381`. The four crates take `pico-patch-libs` from a commit of dev, no longer from the
-  `rv64` branch. Their `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its
-  own `[patch]` table needs this `pico-sdk`; and `bls12_381` and `substrate-bn` ask the `Fp2`
-  hooks above, so a guest that inverts or takes a square root in `Fp2` needs a prover that has
-  them. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
+  same `bls12_381`. The four crates take `pico-patch-libs` from commits of dev, no longer from the
+  `rv64` branch: `k256` and `p256` from one that has the double-scalar multiplication below,
+  `bls12_381` and `substrate-bn` from an earlier one. Their `read_vec` calls
+  `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table needs this
+  `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that inverts or
+  takes a square root in `Fp2` needs a prover that has them; `k256` asks the hook for the split of
+  a scalar, so a guest that verifies or recovers a secp256k1 signature needs a prover that has it.
+  The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
   [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
 
 ## Fixed
@@ -74,6 +85,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   repository that turns on `tcmalloc` (through `pico-prover/tcmalloc`, say) must now link with
   `-Wl,--wrap=pthread_create` on Linux, from its own `build.rs`: see the `pico-prover` crate docs.
   (#178)
+- The `+`, `-`, `+=` and `-=` of `pico_patch_libs::ecdsa::ProjectivePoint`, the point type `k256`
+  and `p256` give a guest, take every pair of points, with a point or an affine point on the
+  right. They called the curve's add precompile directly, which takes two points with different
+  x: with the identity on either side they panicked, and a point beside itself or its opposite
+  is not a pair that precompile takes. So `double` took no point, and `sum` no list but the empty
+  one. They now run the complete addition that scalar multiplication on the type already ran.
+  ECDSA recovery and verification never went through these operators. `k256` and `p256` pin a
+  commit that has it. (#197)
 
 ## Performance
 
@@ -82,23 +101,30 @@ fixtures at 30M gas.
 
 - The double-scalar multiplication of `pico-patch-libs`, which ECDSA recovery and verification on
   secp256k1 and secp256r1 run, keeps one accumulator and reads both scalars four bits at a time:
-  at most 408 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
+  at most 407 curve precompile calls for two 256-bit scalars, where it made about 767. `k256` and
   `p256` pin a commit that has it: `ecrecover` retires about 18% fewer instructions and makes
   about half the curve precompile calls, `p256verify` about 6% fewer instructions.
 - That loop spends fewer instructions around its curve calls. The complete addition compares the
   x coordinates first, a limb at a time, and looks at y only when x agrees. The loop reads a
   scalar a base-16 digit at a time from its bytes, where it read 256 booleans. And secp256k1 and
   secp256r1 hold the first fifteen multiples of their generators as constants, 14 curve
-  precompile calls fewer for a signature. In the emulator these three save about 10,800 of the
-  about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` take this when their
-  pins of `pico-patch-libs` move.
+  precompile calls fewer for a signature. In the `ecdsa-core` test guest these three save about
+  10,800 of the about 30,700 instructions of a recovery on secp256k1. `k256` and `p256` pin a
+  commit that has it.
 - On secp256k1 that loop splits each scalar in two halves of 128 bits for the curve's
   endomorphism, with the split from the hook above: at most 265 curve precompile calls for a
-  recovery, where it made at most 393, and 253 where it made 382 for the signature of the
-  `ecdsa-core` test guest. The price is about 2,700 instructions and 20 calls of `UINT256_MUL`
-  for a recovery, which ECDSA on secp256k1 did not call before. `k256` takes this when its pin
-  of `pico-patch-libs` moves, and a guest that verifies or recovers a secp256k1 signature then
-  needs a prover with the hook.
+  recovery or a verification, where the loop that takes the scalars whole makes at most 393.
+  The split costs a recovery about 2,700 instructions and 20 calls of `UINT256_MUL`, a
+  precompile ECDSA on secp256k1 did not call. `k256` pins a commit that has it, so a guest that
+  verifies or recovers a secp256k1 signature needs a prover with the hook. The split is asked
+  for inside an unconstrained block, so such a guest cannot verify a secp256k1 signature inside
+  an unconstrained block of its own; it already could not recover one there.
+- With the two entries above in `k256` and `p256`, `ecrecover` retires about 18% fewer
+  instructions again and makes about 36% fewer curve precompile calls, about 257 for a recovery
+  where it made about 400; `p256verify` retires about 9% fewer instructions. On RTX 5090s,
+  `ecrecover` proves in 12.7 s on four cards where it took 15.1 s, and in 36.6 s on one where it
+  took 42.5 s. `p256verify` proves in 53.6 s on one card where it took 58.2 s; on four, where its
+  latency is its emulation, it takes about 24 s as before.
 - `zkvm_bls12_g1_add` and `zkvm_bls12_g2_add` add two affine points with one curve precompile
   call, instead of projective arithmetic and a field inversion. `bls12_g1add` retires about 22%
   fewer instructions and `bls12_g2add` about 15% fewer. The inversion ran in software inside an
@@ -116,6 +142,13 @@ fixtures at 30M gas.
   about 8,200. `zkvm_bn254_pairing` builds every G2 point through that check, and takes and
   refuses the same points as before. `ec_pairing_2_pair` retires about 30% fewer instructions
   again.
+- **`ECMUL` multiplies in place with a 4-bit window.** The `substrate-bn` that `pico-sdk` pins
+  multiplies a G1 point for `zkvm_bn254_g1_mul` on one accumulator that the curve precompiles
+  update in place, with no checks between the steps, and reads a scalar longer than 32 bits in
+  4-bit digits. It reduces the scalar by subtracting the group's order instead of through
+  `BigUint`. On the input of the 30M `bn128_mul` fixture a call takes 5,628 cycles where it took
+  51,986, and makes 321 curve precompile calls where it made 394. `AffineG1 * Fr` with a zero
+  scalar gives the point at infinity, where it panicked. (#194)
 - **Fewer field precompile calls for BLS12-381.** `pico-sdk` and `kzg-rs` pin a `bls12_381`
   whose field elements, inside the zkVM, hold their canonical value instead of their Montgomery
   form: a product is one `BLS12381_FP_MUL` or `BLS12381_FP2_MUL` where it was two or three, `Fp2`
@@ -141,6 +174,11 @@ fixtures at 30M gas.
   above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
   block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
   what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
+- The AOT emulator computes the bn254 and bls12-381 `Fp` and `Fp2` add, sub and mul precompiles on
+  the guest's limbs as they are, where it copied them into byte vectors and converted them into and
+  out of Montgomery form for every call. The results are the same. On Ethereum block 24600825,
+  which makes 689,922 such calls, the snapshot thread's time falls to 0.916 of what it was (3.226
+  to 2.954 s). (#201)
 - **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
   pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
   additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field

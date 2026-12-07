@@ -6,7 +6,7 @@ use crate::{
 /// The number of limbs in [Secp256r1Point].
 pub const N: usize = 8;
 
-/// An affine point on the Secp256k1 curve.
+/// An affine point on the Secp256r1 curve.
 #[derive(Copy, Clone, Debug)]
 #[repr(align(8))]
 pub struct Secp256r1Point(pub WeierstrassPoint<N>);
@@ -88,7 +88,8 @@ impl AffinePoint<N> for Secp256r1Point {
     }
 }
 
-/// `GENERATOR_MULTIPLES[i]` is `i * G`.
+/// `GENERATOR_MULTIPLES[i]` is `i * G`. `the_constant_table_holds_the_generators_multiples` checks
+/// it against the curve in integers.
 static GENERATOR_MULTIPLES: crate::utils::Multiples<Secp256r1Point> = [
     Secp256r1Point(WeierstrassPoint::Infinity),
     Secp256r1Point(WeierstrassPoint::Affine([

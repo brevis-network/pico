@@ -1,9 +1,19 @@
-//! `estimate_cost`: per-AIR rows from an emulation, split into the three components.
+//! `estimate_cost`: per-AIR rows from an emulation, split into the three components; and
+//! `execute_with_cost`, which reports it with `execute_chunked`'s run from one emulation.
 
 use pico_vm::mle::machine::riscv::air_name;
 
-use super::fixture::{small_builder, N, POSEIDON2_ELF, SMALL_CHUNK, SMALL_LOG_STACKED_HEIGHT};
-use crate::{CostComponent, Prover, Stdin};
+use super::fixture::{
+    assert_same_run, small_builder, FIB_ELF, N, POSEIDON2_ELF, SMALL_CHUNK,
+    SMALL_LOG_STACKED_HEIGHT,
+};
+use crate::{CostComponent, ProveError, Prover, Stdin};
+
+/// Calls the BN254 base-field precompiles.
+const BN254_FP_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/bn254-fp-elf"
+));
 
 #[test]
 fn fib_costs_the_instruction_set_and_the_system_tables() {
@@ -123,4 +133,89 @@ fn a_precompile_guest_costs_its_precompile() {
     assert_eq!(permute.component, CostComponent::Precompile);
     assert!(permute.rows > 0);
     assert!(cost.cells(CostComponent::Precompile) >= permute.cells());
+}
+
+/// `execute_with_cost` reports what `execute_chunked` and `estimate_cost` each report for the
+/// same run, on the snapshot pipeline and on the serial path, for a guest that calls no precompile
+/// and one that calls many; and the built prover's reports what the builder's does.
+#[test]
+fn execute_with_cost_reports_the_two_calls_from_one_emulation() {
+    // bn254-fp still takes more than one chunk at the larger size, and runs in a fraction of the
+    // time it takes at fib's, where each of many small records has its rows counted three times.
+    for (guest, elf, stdin, chunk) in [
+        ("fib", FIB_ELF, Stdin::from(&N), SMALL_CHUNK),
+        (
+            "bn254-fp",
+            BN254_FP_ELF,
+            Stdin::new(),
+            1 << SMALL_LOG_STACKED_HEIGHT,
+        ),
+    ] {
+        for serial in [false, true] {
+            let at = format!("{guest}, serial {serial}");
+            let builder = Prover::builder(elf)
+                .log_stacked_height(SMALL_LOG_STACKED_HEIGHT)
+                .chunk_size(chunk);
+            let builder = if serial {
+                builder.serial_emulation()
+            } else {
+                builder
+            };
+            let (execution, cost) = builder
+                .execute_with_cost(stdin.clone())
+                .unwrap_or_else(|e| panic!("{at}: execute_with_cost: {e}"));
+            assert!(execution.chunks > 1, "{at}: one chunk compares no boundary");
+            assert_eq!(
+                guest == "fib",
+                execution.precompile_calls.is_empty(),
+                "{at}: {:?}",
+                execution.precompile_calls
+            );
+            let chunked = builder.execute_chunked(stdin.clone()).expect("execute");
+            assert_same_run(&execution, &chunked);
+            assert_eq!(
+                execution.misaligned_accesses, chunked.misaligned_accesses,
+                "{at}"
+            );
+            assert_eq!(
+                cost,
+                builder.estimate_cost(stdin.clone()).expect("estimate"),
+                "{at}"
+            );
+
+            // The built prover runs the same code on its own options; once is enough, as keygen
+            // is most of this test's time.
+            if !serial {
+                let prover = builder.build().expect("prover");
+                let (from_prover, prover_cost) = prover
+                    .execute_with_cost(stdin.clone())
+                    .unwrap_or_else(|e| panic!("{at}: the prover's execute_with_cost: {e}"));
+                assert_same_run(&from_prover, &execution);
+                assert_eq!(prover_cost, cost, "{at}");
+            }
+        }
+    }
+}
+
+/// An input element the caller's `Serialize` refused stops `execute_with_cost` before anything
+/// is emulated, as it stops `execute_chunked`.
+#[test]
+fn execute_with_cost_reports_an_input_element_that_would_not_serialize() {
+    struct Unserializable;
+
+    impl serde::Serialize for Unserializable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("this type cannot be encoded"))
+        }
+    }
+
+    let mut stdin = Stdin::new();
+    stdin.write(&Unserializable);
+    let err = small_builder()
+        .execute_with_cost(stdin)
+        .expect_err("an unserializable element must stop the run");
+    assert!(
+        matches!(err, ProveError::InvalidInput { index: 0, .. }),
+        "got {err}"
+    );
 }

@@ -33,10 +33,10 @@ coprocessor-sdk = { git = "https://github.com/brevis-network/Pico-zkCoprocessor"
 # The `zkvm_*` accelerators (`zkvm_accelerators`). The curve crates are Pico's patched forks, the
 # ones rsp uses: inside the zkVM they reach the curve and field syscalls.
 bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "c4ac85d7b6937be24006d80b6e900a438fba7e0a", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] } # pico-v3.2.1
-k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18", default-features = false, features = ["ecdsa", "alloc"] } # k256-pico-v3.2.1
-p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "cf20d8d39448edaf9c2976ec6e1eaf670dac4901", default-features = false, features = ["ecdsa", "alloc"] } # p256-pico-v3.2.1
+k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "3adeec452daa6aecd247bd07c7494740b9af3fa6", default-features = false, features = ["ecdsa", "alloc"] } # k256-pico-v3.2.1
+p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "282fb6ab74756d002a22c11d65b9847cf52da7c5", default-features = false, features = ["ecdsa", "alloc"] } # p256-pico-v3.2.1
 ripemd = { version = "0.1.3", default-features = false }
-substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "feb24d6ac4e4e67a9dd2ec019adf6b844e2849ad" } # pico-v3.2.1
+substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477" } # pico-v3.2.1
 hex.workspace = true
 serde_json.workspace = true
 # `init_logger`, a host program's: behind `logger` so a guest that turns it off locks none of it.

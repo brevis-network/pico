@@ -12,5 +12,5 @@ pico-sdk.workspace = true
 # The copy every patched crate in this workspace is redirected to: the guest calls it directly.
 pico-patch-libs = { path = "../../../../../../sdk/patch-libs" }
 alloy-primitives = "0.8.19"
-k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "73c1c1d1809b86f8c2ecedb0eacb1122c38c7d18" } # k256-pico-v3.2.1
+k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "3adeec452daa6aecd247bd07c7494740b9af3fa6" } # k256-pico-v3.2.1
 tiny-keccak = { git = "https://github.com/brevis-network/tiny-keccak", features = ["keccak"], rev = "804f077a9a8b31e11f08b5cc039536f3ffded877" } # patch-v1.0.0-rv64

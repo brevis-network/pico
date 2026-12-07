@@ -469,7 +469,8 @@ fn secp256k1_order_and_lambda() -> (BigUint, BigUint) {
 }
 
 /// The scalar, big-endian in 32 bytes, answered with the signs and `|k1| || |k2|` in 16 bytes
-/// each. The answers are from integer arithmetic apart from the hook.
+/// each. The answers are from integer arithmetic apart from the hook. The guest's parser reads
+/// the same cases in `sdk/patch-libs/src/secp256k1.rs`: a change here is a change there.
 fn secp256k1_glv_cases() -> Vec<Case> {
     let (n, lambda) = secp256k1_order_and_lambda();
     let answer = |hex: &str| Some(vec![unhex(hex)]);
