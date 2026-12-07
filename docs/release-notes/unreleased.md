@@ -174,6 +174,11 @@ fixtures at 30M gas.
   above the modulus, equal x, y = 0) takes the generic big-integer path as before. On Ethereum
   block 24600825, which makes 291,040 such calls, the snapshot thread's time falls to 0.942 of
   what it was (3.471 to 3.270 s). `pico-vm` no longer depends on the `secp256k1` crate. (#186)
+- The AOT emulator computes the bn254 and bls12-381 `Fp` and `Fp2` add, sub and mul precompiles on
+  the guest's limbs as they are, where it copied them into byte vectors and converted them into and
+  out of Montgomery form for every call. The results are the same. On Ethereum block 24600825,
+  which makes 689,922 such calls, the snapshot thread's time falls to 0.916 of what it was (3.226
+  to 2.954 s). (#201)
 - **`MAP_FP2_TO_G2` clears its cofactor on the G2 precompiles.** The `bls12_381` that `pico-sdk`
   pins clears the cofactor of a point `zkvm_bls12_map_fp2_to_g2` maps with 127 doublings and 15
   additions on the G2 add and double precompiles, instead of `Fp2` arithmetic on the field
