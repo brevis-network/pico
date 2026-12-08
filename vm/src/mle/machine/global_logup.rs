@@ -11,7 +11,7 @@
 //! The values all sides must agree on (heights, the chain over the commitments, the challenge
 //! derivation, the real-row bound) are defined in `pico_mle_core::global_logup`.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use p3_field::PrimeCharacteristicRing;
 use p3_matrix::{dense::RowMajorMatrix, Matrix};
@@ -33,7 +33,10 @@ use pico_mle_core::{
 use pico_mle_cpu::{CpuBackend, CpuDevice, KoalaBearPoseidon2CpuEngine};
 use pico_verifier::VmVk;
 
-use super::riscv::{air_id, HostPb, Kb, Sc};
+use super::{
+    packed_rows::PackedRows,
+    riscv::{air_id, HostPb, Kb, Sc},
+};
 use crate::{
     chips::chips::riscv_global::columns::{NUM_GLOBAL_AUX_COLS, NUM_GLOBAL_COLS},
     compiler::{addr::encode_proof_addr_to_u32_limbs_48, riscv::program::Program},
@@ -382,23 +385,87 @@ impl ImageTable {
 
 /// A chunk's Global event table as the prover holds it between the chunk's proof and the group
 /// proof that re-opens it: the commitment, and the rows without the padding up to the fixed
-/// height.
+/// height, packed ([`PackedRows`]).
 pub struct ChunkTable {
     pub commit: Digest,
-    rows: RowMajorMatrix<Kb>,
+    rows: PackedRows,
+    /// The rows unpacked ahead of the group proof that reads them ([`Self::unpack_ahead`]).
+    ahead: std::sync::Mutex<Ahead>,
+    /// Signalled when [`Self::unpack_ahead`] stops unpacking.
+    unpacked: std::sync::Condvar,
+}
+
+/// [`ChunkTable::unpack_ahead`]'s rows, and how far the table is with them.
+#[derive(Default)]
+struct Ahead {
+    rows: Option<RowMajorMatrix<Kb>>,
+    /// [`ChunkTable::unpack_ahead`] is unpacking the rows.
+    unpacking: bool,
+    /// A group proof has read the rows.
+    read: bool,
 }
 
 impl ChunkTable {
+    fn kept(commit: Digest, rows: RowMajorMatrix<Kb>) -> Self {
+        Self {
+            commit,
+            rows: PackedRows::pack(rows),
+            ahead: Default::default(),
+            unpacked: Default::default(),
+        }
+    }
+
     /// A table committed elsewhere than [`commit_global_table`]: on the device, by the GPU
     /// prover. `rows` are the table's rows from the top, any padding after them left out.
     #[cfg(feature = "cuda")]
     pub(crate) fn new(commit: Digest, rows: RowMajorMatrix<Kb>) -> Self {
-        assert_eq!(
-            rows.width(),
-            TABLE_WIDTH,
-            "a Global table is {TABLE_WIDTH} wide"
-        );
-        Self { commit, rows }
+        Self::kept(commit, rows)
+    }
+
+    /// Unpacks the rows on the calling thread, for the group proof that reads them next, unless
+    /// a group proof has read them already. A block's group proofs run at its end, and on
+    /// several cards they would otherwise wait for their tables to unpack. The rows are held
+    /// until that proof reads them.
+    ///
+    /// The rows unpack without rayon: a group proof that comes for them meanwhile waits for this
+    /// thread, which waits for nothing.
+    pub fn unpack_ahead(&self) {
+        {
+            let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+            if ahead.read || ahead.unpacking || ahead.rows.is_some() {
+                return;
+            }
+            ahead.unpacking = true;
+        }
+        // Clears `unpacking` however the unpacking ends: a reader that finds no rows unpacks them
+        // itself.
+        struct Done<'a>(&'a ChunkTable, Option<RowMajorMatrix<Kb>>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                let mut ahead = self.0.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+                ahead.unpacking = false;
+                ahead.rows = self.1.take();
+                self.0.unpacked.notify_all();
+            }
+        }
+        let mut done = Done(self, None);
+        done.1 = Some(self.rows.unpack_on_this_thread());
+    }
+
+    /// The table's rows, unpacked: without the padding up to the fixed height. The rows
+    /// [`Self::unpack_ahead`] holds are handed over, once.
+    fn rows(&self) -> RowMajorMatrix<Kb> {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        ahead.read = true;
+        while ahead.unpacking {
+            ahead = self
+                .unpacked
+                .wait(ahead)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let rows = ahead.rows.take();
+        drop(ahead);
+        rows.unwrap_or_else(|| self.rows.unpack())
     }
 }
 
@@ -471,7 +538,7 @@ pub fn commit_global_table(
         RowMajorMatrix::new(aux, NUM_GLOBAL_AUX_COLS),
         public_values,
     );
-    (ctx, ChunkTable { commit, rows })
+    (ctx, ChunkTable::kept(commit, rows))
 }
 
 /// What a group prover says when a kept table commits to another root than its chunk's proof
@@ -769,6 +836,8 @@ impl GlobalLogUp {
         alpha: Ef,
         beta: Ef,
     ) -> Result<Proof<Sc>, String> {
+        use p3_maybe_rayon::prelude::*;
+
         if self.machines.pk(tables.len()).is_none() {
             return Err(format!(
                 "a group holds 1 to {MAX_GROUP_LEN} tables, not {}",
@@ -776,18 +845,21 @@ impl GlobalLogUp {
             ));
         }
         let log_height = global_logup::global_log_height(&self.riscv);
+        // The group's tables are unpacked together: a block's last group proofs wait for them.
         // On the device only a table's own rows cross to the card, which pads them.
         #[cfg(feature = "cuda")]
         if let Some(device) = &self.device {
-            let tables = tables
+            let rows: Vec<_> = tables.par_iter().map(ChunkTable::rows).collect();
+            let tables = rows
                 .iter()
-                .map(|table| (&table.rows, log_height, Some(table.commit)))
+                .zip(tables)
+                .map(|(rows, table)| (rows, log_height, Some(table.commit)))
                 .collect();
             return device.prove_group(tables, alpha, beta);
         }
         let tables = tables
-            .iter()
-            .map(|table| (padded(&table.rows, log_height), Some(table.commit)))
+            .par_iter()
+            .map(|table| (padded(&table.rows(), log_height), Some(table.commit)))
             .collect();
         self.prove_group(tables, alpha, beta)
     }
@@ -829,7 +901,7 @@ impl GlobalLogUp {
         let log_height = global_logup::global_log_height(&self.riscv);
         let tables = tables
             .iter()
-            .map(|table| (padded(&table.rows, log_height), None))
+            .map(|table| (padded(&table.rows(), log_height), None))
             .collect();
         self.prove_group(tables, alpha, beta)
     }
@@ -1399,6 +1471,65 @@ mod tests {
         logup
             .verify(&proof.chunk_proofs, &honest, &vm_vk_digest, &identity.image)
             .expect("the honest second phase verifies");
+    }
+
+    /// Rows unpacked ahead are the table's rows, handed to the first reading only; a table
+    /// already read is not unpacked ahead again. A second phase over tables unpacked ahead is
+    /// the honest one.
+    #[test]
+    fn rows_unpacked_ahead_are_handed_over_once() {
+        let Block {
+            program,
+            machine,
+            proof,
+            records,
+        } = block();
+        let riscv = &proof.vk.inner.params;
+        let chips = RiscvChipType::<Kb>::all_chips();
+        let tables: Vec<ChunkTable> = records
+            .iter()
+            .map(|record| commit_global_table(build_ctx(&chips, record, false), riscv).1)
+            .collect();
+        let plain = commit_global_table(build_ctx(&chips, &records[0], false), riscv).1;
+
+        let first = &tables[0];
+        first.unpack_ahead();
+        assert!(first.ahead.lock().unwrap().rows.is_some());
+        assert_eq!(first.rows(), plain.rows());
+        first.unpack_ahead();
+        assert!(
+            first.ahead.lock().unwrap().rows.is_none(),
+            "a table already read is not unpacked ahead"
+        );
+        assert_eq!(first.rows(), plain.rows());
+
+        // A reader that comes while the rows unpack ahead waits for them.
+        let second = &tables[1];
+        let plain = commit_global_table(build_ctx(&chips, &records[1], false), riscv).1;
+        std::thread::scope(|scope| {
+            scope.spawn(|| second.unpack_ahead());
+            assert_eq!(second.rows(), plain.rows());
+        });
+        assert!(second.ahead.lock().unwrap().rows.is_none());
+
+        for table in &tables[2..] {
+            table.unpack_ahead();
+        }
+        let identity = machine.program_identity().unwrap();
+        let vm_vk_digest = identity
+            .image
+            .vm_vk_digest(&riscv::riscv_program_commit(&proof.vk), &identity.pc_start);
+        let logup = GlobalLogUp::new(riscv);
+        let image = ImageTable::new(program, riscv).unwrap();
+        let second = logup
+            .prove(&vm_vk_digest, &image, &tables)
+            .expect("the second phase proves");
+        logup
+            .verify(&proof.chunk_proofs, &second, &vm_vk_digest, &identity.image)
+            .expect("the second phase verifies");
+        assert!(tables[2..]
+            .iter()
+            .all(|table| table.ahead.lock().unwrap().rows.is_none()));
     }
 
     /// One commitment, two readings. The image is committed at its tier; the same stacked column
