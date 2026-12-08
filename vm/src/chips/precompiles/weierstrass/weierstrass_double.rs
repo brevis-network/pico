@@ -14,7 +14,8 @@ use crate::{
             curves::{weierstrass::WeierstrassParameters, AffinePoint, CurveType, EllipticCurve},
             field::{
                 field_lt::FieldLtCols,
-                field_op::{FieldOpCols, FieldOperation},
+                field_op::{FieldOpCols, FieldOperation, LimbExpr},
+                utils::inverse_mod_prime,
             },
             syscall_addr::SyscallAddrGadget,
             utils::{
@@ -106,18 +107,15 @@ pub struct WeierstrassDoubleAssignCols<T, P: FieldParameters + NumWords> {
     pub p_ptr: SyscallAddrGadget<T>,
     pub p_addrs: Array<AddrAddGadget<T>, P::WordsCurvePoint>,
     pub p_access: Array<MemoryWriteColsU8<T>, P::WordsCurvePoint>,
-    pub(crate) slope_denominator: FieldOpCols<T, P>,
-    pub(crate) inverse_check: FieldOpCols<T, P>,
-    pub(crate) slope_numerator: FieldOpCols<T, P>,
-    pub(crate) slope: FieldOpCols<T, P>,
+    /// `p.x^2`, a field operation of its own: inside the slope's equation, `3 * p.x^2` would take
+    /// its witness past a u16.
     pub(crate) p_x_squared: FieldOpCols<T, P>,
-    pub(crate) p_x_squared_times_3: FieldOpCols<T, P>,
-    pub(crate) slope_squared: FieldOpCols<T, P>,
-    pub(crate) p_x_plus_p_x: FieldOpCols<T, P>,
+    /// The inverse of `2 * p.y`, which shows it is not zero. This and the next three each hold
+    /// one equation, [`WeierstrassDoubleAssignChip::populate_field_ops`] lists them.
+    pub(crate) inverse_check: FieldOpCols<T, P>,
+    pub(crate) slope: FieldOpCols<T, P>,
     pub(crate) x3_ins: FieldOpCols<T, P>,
-    pub(crate) p_x_minus_x: FieldOpCols<T, P>,
     pub(crate) y3_ins: FieldOpCols<T, P>,
-    pub(crate) slope_times_p_x_minus_x: FieldOpCols<T, P>,
     pub x3_range: FieldLtCols<T, P>,
     pub y3_range: FieldLtCols<T, P>,
 
@@ -138,7 +136,18 @@ impl<F: PrimeField32, E: EllipticCurve + WeierstrassParameters> WeierstrassDoubl
         }
     }
 
-    fn populate_field_ops(
+    /// Populates `p.x^2`, a field operation, and four equations, with `λ` the slope and `p` the
+    /// modulus:
+    ///
+    /// - `inverse * 2 * p.y = 1`, so `p.y ≠ 0` and the slope is unique,
+    /// - `λ * 2 * p.y = 3 * p.x^2 + a`,
+    /// - `x3 = λ^2 - 2 * p.x`,
+    /// - `y3 = λ * (p.x - x3) - p.y`,
+    ///
+    /// each modulo `p`, as an integer multiple of `p`. A subtracted product is offset by `p^2`, and
+    /// subtracted values by a small multiple of `p`, so that with every value below `p` the
+    /// multiple is not negative. [`Air::eval`] constrains the same expressions.
+    pub(crate) fn populate_field_ops(
         blu_events: &mut impl ByteRecordBehavior,
         cols: &mut WeierstrassDoubleAssignCols<F, E::BaseField>,
         p_x: BigUint,
@@ -163,98 +172,40 @@ impl<F: PrimeField32, E: EllipticCurve + WeierstrassParameters> WeierstrassDoubl
         assert!(p_x < modulus, "curve coordinate p.x must be < modulus");
         assert!(p_y < modulus, "curve coordinate p.y must be < modulus");
 
+        assert!(p_y != BigUint::zero(), "weierstrass double needs p.y != 0");
+
         let a = E::a_int();
+        let limbs = LimbExpr::<F>::limbs::<E::BaseField>;
+        let m = LimbExpr::<F>::modulus::<E::BaseField>();
+        let one = LimbExpr::<F>::constant(1);
 
-        // slope = slope_numerator / slope_denominator.
-        let slope = {
-            // slope_numerator = a + (p.x * p.x) * 3.
-            let slope_numerator = {
-                let p_x_squared =
-                    cols.p_x_squared
-                        .populate(blu_events, &p_x, &p_x, FieldOperation::Mul);
-                let p_x_squared_times_3 = cols.p_x_squared_times_3.populate(
-                    blu_events,
-                    &p_x_squared,
-                    &BigUint::from(3u32),
-                    FieldOperation::Mul,
-                );
-                cols.slope_numerator.populate(
-                    blu_events,
-                    &a,
-                    &p_x_squared_times_3,
-                    FieldOperation::Add,
-                )
-            };
+        let p_x_squared = cols
+            .p_x_squared
+            .populate(blu_events, &p_x, &p_x, FieldOperation::Mul);
+        let inverse = inverse_mod_prime(&(2u32 * &p_y % &modulus), &modulus);
+        let slope = (3u32 * &p_x_squared + &a) * &inverse % &modulus;
+        let x3 = (&slope * &slope + 2u32 * &modulus - 2u32 * &p_x) % &modulus;
+        let y3 = (&slope * (&p_x + &modulus - &x3) + &modulus - &p_y) % &modulus;
 
-            // slope_denominator = 2 * y.
-            let slope_denominator = cols.slope_denominator.populate(
-                blu_events,
-                &BigUint::from(2u32),
-                &p_y,
-                FieldOperation::Mul,
-            );
+        let (px, py, t, a) = (limbs(&p_x), limbs(&p_y), limbs(&p_x_squared), limbs(&a));
+        let (inv, l, x, y) = (limbs(&inverse), limbs(&slope), limbs(&x3), limbs(&y3));
 
-            // inverse_check: verify denominator is non-zero by computing 1 / denom.
-            // For padding rows (all zeros), denominator is 0 — use 0/0=0 (allowed by field_op).
-            let inverse_numerator = if slope_denominator == BigUint::zero() {
-                BigUint::zero()
-            } else {
-                BigUint::one()
-            };
-            cols.inverse_check.populate(
-                blu_events,
-                &inverse_numerator,
-                &slope_denominator,
-                FieldOperation::Div,
-            );
+        // 2 * inverse * p.y + p - 1
+        let lhs = &(&(&(&inv * &py) * 2) + &m) - &one;
+        cols.inverse_check
+            .populate_equation(blu_events, &inverse, &lhs);
+        // 2 * λ * p.y + 4p - 3 * p.x^2 - a
+        let lhs = &(&(&(&(&l * &py) * 2) + &(&m * 4)) - &(&t * 3)) - &a;
+        cols.slope.populate_equation(blu_events, &slope, &lhs);
+        // λ * λ + 3p - 2 * p.x - x3
+        let lhs = &(&(&(&l * &l) + &(&m * 3)) - &(&px * 2)) - &x;
+        cols.x3_ins.populate_equation(blu_events, &x3, &lhs);
+        // λ * p.x + p^2 - λ * x3 - p.y - y3
+        let lhs = &(&(&(&(&l * &px) + &(&m * &m)) - &(&l * &x)) - &py) - &y;
+        cols.y3_ins.populate_equation(blu_events, &y3, &lhs);
 
-            cols.slope.populate(
-                blu_events,
-                &slope_numerator,
-                &slope_denominator,
-                FieldOperation::Div,
-            )
-        };
-
-        // x = slope * slope - (p.x + p.x).
-        let x = {
-            let slope_squared =
-                cols.slope_squared
-                    .populate(blu_events, &slope, &slope, FieldOperation::Mul);
-            let p_x_plus_p_x =
-                cols.p_x_plus_p_x
-                    .populate(blu_events, &p_x, &p_x, FieldOperation::Add);
-            let x3 = cols.x3_ins.populate(
-                blu_events,
-                &slope_squared,
-                &p_x_plus_p_x,
-                FieldOperation::Sub,
-            );
-            cols.x3_range
-                .populate(blu_events, &x3, &E::BaseField::modulus());
-            x3
-        };
-
-        // y = slope * (p.x - x) - p.y.
-        {
-            let p_x_minus_x = cols
-                .p_x_minus_x
-                .populate(blu_events, &p_x, &x, FieldOperation::Sub);
-            let slope_times_p_x_minus_x = cols.slope_times_p_x_minus_x.populate(
-                blu_events,
-                &slope,
-                &p_x_minus_x,
-                FieldOperation::Mul,
-            );
-            let y3 = cols.y3_ins.populate(
-                blu_events,
-                &slope_times_p_x_minus_x,
-                &p_y,
-                FieldOperation::Sub,
-            );
-            cols.y3_range
-                .populate(blu_events, &y3, &E::BaseField::modulus());
-        }
+        cols.x3_range.populate(blu_events, &x3, &modulus);
+        cols.y3_range.populate(blu_events, &y3, &modulus);
     }
 }
 
@@ -375,10 +326,9 @@ impl<F: PrimeField32, E: EllipticCurve + WeierstrassParameters> ChipBehavior<F>
                 let mut row = vec![F::ZERO; num_weierstrass_double_cols::<E::BaseField>()];
                 let cols: &mut WeierstrassDoubleAssignCols<F, E::BaseField> =
                     row.as_mut_slice().borrow_mut();
-                // Use (x = 0, y = 1) as the dummy point so that
-                // slope_denominator = 2*y = 2 is non-zero, avoiding the
-                // `division by zero` assertion in FieldOpCols::populate for
-                // curves with a != 0 (e.g. secp256r1 where a = -3).
+                // Use (x = 0, y = 1) as the dummy point so that 2 * y = 2 has an
+                // inverse: the inverse's equation, which padding rows satisfy too,
+                // has none at y = 0.
                 //
                 // The eval reads point coords from `p_access` via
                 // `generate_limbs_from_write_cols_u8`, which uses
@@ -680,117 +630,42 @@ where
         let modulus_limbs =
             E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&E::BaseField::modulus());
 
+        // `p.x^2`, then the equations `populate_field_ops` lists, each as `lhs = carry * p`.
+        local
+            .p_x_squared
+            .eval(builder, &p_x, &p_x, FieldOperation::Mul, local.is_real);
+
         // `a` in the Weierstrass form: y^2 = x^3 + a * x + b.
-        let a = E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&E::a_int());
+        let a: Polynomial<CB::Expr> =
+            E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&E::a_int()).into();
+        let px: Polynomial<CB::Expr> = p_x.into();
+        let py: Polynomial<CB::Expr> = p_y.into();
+        let t: Polynomial<CB::Expr> = local.p_x_squared.result.into();
+        let inv: Polynomial<CB::Expr> = local.inverse_check.result.into();
+        let l: Polynomial<CB::Expr> = local.slope.result.into();
+        let x: Polynomial<CB::Expr> = local.x3_ins.result.into();
+        let y: Polynomial<CB::Expr> = local.y3_ins.result.into();
+        let m =
+            Polynomial::from_iter(E::BaseField::modulus_field_iter::<CB::F>().map(CB::Expr::from));
+        let one = Polynomial::from_coefficients(&[CB::Expr::ONE]);
+        let c = |k: u32| CB::Expr::from_u32(k);
 
-        // slope = slope_numerator / slope_denominator.
-        let slope = {
-            // slope_numerator = a + (p.x * p.x) * 3.
-            {
-                local
-                    .p_x_squared
-                    .eval(builder, &p_x, &p_x, FieldOperation::Mul, local.is_real);
-
-                local.p_x_squared_times_3.eval(
-                    builder,
-                    &local.p_x_squared.result,
-                    &E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&BigUint::from(3u32)),
-                    FieldOperation::Mul,
-                    local.is_real,
-                );
-
-                local.slope_numerator.eval(
-                    builder,
-                    &a,
-                    &local.p_x_squared_times_3.result,
-                    FieldOperation::Add,
-                    local.is_real,
-                );
-            };
-
-            // slope_denominator = 2 * y.
-            local.slope_denominator.eval(
-                builder,
-                &E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&BigUint::from(2u32)),
-                &p_y,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            // Check `2 * y` is non-zero by computing 1 / (2 * y).
-            //
-            // Without this the `Div` below is `slope * (2 * y) == 3 * x^2 + a`, which pins
-            // `slope` only while the denominator is non-zero: at `2 * y == 0` and
-            // `3 * x^2 + a == 0` it degenerates to `slope * 0 == 0` and every `slope`
-            // satisfies it, making the doubled point prover-chosen. Nothing here checks the
-            // input point is on the curve, so such a point is reachable from guest memory.
-            //
-            // `Div` is constrained as `result * b == a`, so with `a = 1` this is unsatisfiable
-            // exactly when `b == 0`. Same guard as `weierstrass_add`. Completeness is not at
-            // risk: a point with `y = 0` has order 2, and all four curves here have odd group
-            // order, so no legitimate curve point has `y = 0` — and the padding row uses
-            // `(x = 0, y = 1)` deliberately, keeping `2 * y = 2`.
-            let mut coeff_1 = vec![CB::Expr::ZERO; <E::BaseField as NumLimbs>::Limbs::USIZE];
-            coeff_1[0] = CB::Expr::ONE;
-            let one_polynomial = Polynomial::from_coefficients(&coeff_1);
-
-            local.inverse_check.eval(
-                builder,
-                &one_polynomial,
-                &local.slope_denominator.result,
-                FieldOperation::Div,
-                local.is_real,
-            );
-
-            local.slope.eval(
-                builder,
-                &local.slope_numerator.result,
-                &local.slope_denominator.result,
-                FieldOperation::Div,
-                local.is_real,
-            );
-
-            &local.slope.result
-        };
-
-        // x = slope * slope - (p.x + p.x).
-        let x = {
-            local
-                .slope_squared
-                .eval(builder, slope, slope, FieldOperation::Mul, local.is_real);
-            local
-                .p_x_plus_p_x
-                .eval(builder, &p_x, &p_x, FieldOperation::Add, local.is_real);
-            local.x3_ins.eval(
-                builder,
-                &local.slope_squared.result,
-                &local.p_x_plus_p_x.result,
-                FieldOperation::Sub,
-                local.is_real,
-            );
-            &local.x3_ins.result
-        };
-
-        // y = slope * (p.x - x) - p.y.
-        {
-            local
-                .p_x_minus_x
-                .eval(builder, &p_x, x, FieldOperation::Sub, local.is_real);
-            local.slope_times_p_x_minus_x.eval(
-                builder,
-                slope,
-                &local.p_x_minus_x.result,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-            local.y3_ins.eval(
-                builder,
-                &local.slope_times_p_x_minus_x.result,
-                &p_y,
-                FieldOperation::Sub,
-                local.is_real,
-            );
-        }
+        // Without the inverse the slope's equation at `2 * p.y = 0` and `3 * p.x^2 + a = 0`
+        // would be `λ * 0 = 0`, which every `λ` satisfies, making the doubled point
+        // prover-chosen. Nothing here checks the input point is on the curve, so such a point is
+        // reachable from guest memory. Completeness is not at risk: a point with `y = 0` has
+        // order 2, and all four curves here have odd group order, so no legitimate curve point
+        // has `y = 0`; the padding row uses `(x = 0, y = 1)` deliberately.
+        let lhs = &(&(&(&inv * &py) * c(2)) + &m) - &one;
+        local
+            .inverse_check
+            .eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&(&l * &py) * c(2)) + &(&m * c(4))) - &(&t * c(3))) - &a;
+        local.slope.eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&l * &l) + &(&m * c(3))) - &(&px * c(2))) - &x;
+        local.x3_ins.eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&(&l * &px) + &(&m * &m)) - &(&l * &x)) - &py) - &y;
+        local.y3_ins.eval_equation(builder, lhs, local.is_real);
 
         // Range check x3 and y3 against the field modulus.
         local

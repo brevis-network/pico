@@ -10,6 +10,8 @@ pub mod weierstrass;
 
 #[cfg(test)]
 mod code_range_tests;
+#[cfg(test)]
+mod field_equation_tests;
 
 use crate::chips::chips::riscv_memory::event::{MemoryReadRecord, MemoryWriteRecord};
 

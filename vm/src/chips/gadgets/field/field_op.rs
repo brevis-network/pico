@@ -1,6 +1,6 @@
 use core::fmt::Debug;
 
-use num::{BigUint, Zero};
+use num::{bigint::Sign, BigInt, BigUint, Integer, Zero};
 use p3_air::AirBuilder;
 use p3_field::{Field, PrimeField32};
 use pico_derive::AlignedBorrow;
@@ -379,6 +379,180 @@ impl<V: Copy, P: FieldParameters> FieldOpCols<V, P> {
     {
         let p_limbs = Polynomial::from_iter(P::modulus_field_iter::<CB::F>().map(CB::Expr::from));
         self.eval_with_modulus::<F, CB>(builder, a, b, &p_limbs, op, is_real);
+    }
+}
+
+/// The witness offset of an equation ([`FieldOpCols::eval_equation`]): each witness limb lies in
+/// `(-2^15, 2^15)` and is stored plus `2^15`, a u16.
+pub const EQUATION_WITNESS_OFFSET: usize = 1 << 15;
+
+/// An integer and the polynomial in limbs it is the value of at `x = 2^8`, built in step, so that
+/// an equation's trace is populated from the very expression its AIR evaluates.
+#[derive(Clone, Debug)]
+pub struct LimbExpr<F> {
+    pub value: BigInt,
+    pub poly: Polynomial<F>,
+}
+
+impl<F: PrimeField32> LimbExpr<F> {
+    /// `x` in `P::NUM_LIMBS` byte limbs, as the AIR reads a field element.
+    pub fn limbs<P: FieldParameters>(x: &BigUint) -> Self {
+        Self {
+            value: BigInt::from(x.clone()),
+            poly: P::to_limbs_field::<F, F>(x).into(),
+        }
+    }
+
+    /// The modulus in byte limbs, the polynomial the carry multiplies.
+    pub fn modulus<P: FieldParameters>() -> Self {
+        Self {
+            value: BigInt::from(P::modulus()),
+            poly: Polynomial::from_iter(P::modulus_field_iter::<F>()),
+        }
+    }
+
+    /// A small constant, a polynomial of one coefficient.
+    pub fn constant(c: u32) -> Self {
+        Self {
+            value: BigInt::from(c),
+            poly: Polynomial::from_coefficients(&[F::from_u32(c)]),
+        }
+    }
+}
+
+impl<F: PrimeField32> core::ops::Add for &LimbExpr<F> {
+    type Output = LimbExpr<F>;
+    fn add(self, other: Self) -> LimbExpr<F> {
+        LimbExpr {
+            value: &self.value + &other.value,
+            poly: &self.poly + &other.poly,
+        }
+    }
+}
+
+impl<F: PrimeField32> core::ops::Sub for &LimbExpr<F> {
+    type Output = LimbExpr<F>;
+    fn sub(self, other: Self) -> LimbExpr<F> {
+        LimbExpr {
+            value: &self.value - &other.value,
+            poly: &self.poly - &other.poly,
+        }
+    }
+}
+
+impl<F: PrimeField32> core::ops::Mul for &LimbExpr<F> {
+    type Output = LimbExpr<F>;
+    fn mul(self, other: Self) -> LimbExpr<F> {
+        LimbExpr {
+            value: &self.value * &other.value,
+            poly: &self.poly * &other.poly,
+        }
+    }
+}
+
+impl<F: PrimeField32> core::ops::Mul<u32> for &LimbExpr<F> {
+    type Output = LimbExpr<F>;
+    fn mul(self, c: u32) -> LimbExpr<F> {
+        LimbExpr {
+            value: &self.value * c,
+            poly: &self.poly * F::from_u32(c),
+        }
+    }
+}
+
+impl<F: PrimeField32, P: FieldParameters> FieldOpCols<F, P> {
+    /// Populates an equation's columns: `result` is the value its own limbs hold, and `lhs`,
+    /// which uses it, is a multiple of the modulus, `carry` times it. The caller writes `lhs` so
+    /// that it is not negative, adding a multiple of the modulus where a term is subtracted, and
+    /// [`FieldOpCols::eval_equation`] constrains the same expression.
+    pub fn populate_equation(
+        &mut self,
+        record: &mut impl ByteRecordBehavior,
+        result: &BigUint,
+        lhs: &LimbExpr<F>,
+    ) {
+        let modulus = BigInt::from(P::modulus());
+        let (carry, rem) = lhs.value.div_rem(&modulus);
+        assert!(
+            rem.is_zero() && carry.sign() != Sign::Minus,
+            "an equation's left-hand side is a nonnegative multiple of the modulus"
+        );
+        let carry = carry.to_biguint().unwrap();
+        // The top limb of the carry is a u16, the others bytes.
+        assert!(
+            carry.bits() <= (P::NUM_BITS_PER_LIMB * (P::NUM_LIMBS + 1)) as u64,
+            "an equation's carry fits its limbs"
+        );
+        let mut carry_bytes = carry.to_bytes_le();
+        carry_bytes.resize(P::NUM_LIMBS + 1, 0);
+        let mut carry_limbs: Vec<F> = carry_bytes[..P::NUM_LIMBS]
+            .iter()
+            .map(|b| F::from_u8(*b))
+            .collect();
+        carry_limbs[P::NUM_LIMBS - 1] += F::from_u32(u32::from(carry_bytes[P::NUM_LIMBS]) << 8);
+
+        let p_carry = Polynomial::from_coefficients(&carry_limbs);
+        let p_modulus: Polynomial<F> = Polynomial::from_iter(P::modulus_field_iter::<F>());
+        let p_vanishing = &lhs.poly - &(&p_carry * &p_modulus);
+        let mut p_witness = compute_root_quotient_and_shift(
+            &p_vanishing,
+            EQUATION_WITNESS_OFFSET,
+            P::NUM_BITS_PER_LIMB as u32,
+            P::NUM_WITNESS_LIMBS,
+        );
+        assert!(
+            p_witness.iter().all(|w| w.as_canonical_u32() < 1 << 16),
+            "an equation's witness fits its offset"
+        );
+        p_witness.resize(P::Witness::USIZE, F::ZERO);
+
+        self.result = P::to_limbs_field::<F, F>(result);
+        self.carry = Limbs((&*carry_limbs).try_into().unwrap());
+        self.witness = Limbs((&*p_witness).try_into().unwrap());
+
+        record.add_u8_range_checks_field(&self.result.0);
+        record.add_u8_range_checks_field(&self.carry.0[..P::NUM_LIMBS - 1]);
+        record.add_u16_range_checks_field(&self.carry.0[P::NUM_LIMBS - 1..]);
+        record.add_u16_range_checks_field(&self.witness.0);
+    }
+}
+
+impl<V: Copy, P: FieldParameters> FieldOpCols<V, P> {
+    /// Constrains `lhs = carry * modulus` as integers, `lhs` being a polynomial in limbs that is
+    /// read at `x = 2^8`: so `lhs` is zero modulo the modulus. The result's limbs, which `lhs`
+    /// may use, are range checked as bytes, the carry's as bytes but its top limb as a u16, and
+    /// the witness as u16s about [`EQUATION_WITNESS_OFFSET`].
+    ///
+    /// The carry's top limb is wider than a byte because an equation with a product on each side
+    /// spans about `2 * modulus^2`, a carry of about `2 * modulus`, which for a modulus near
+    /// `2^{8 * NUM_LIMBS}` needs a bit more than `NUM_LIMBS` bytes.
+    pub fn eval_equation<F: Field, CB: ChipBuilder<F, Var = V>>(
+        &self,
+        builder: &mut CB,
+        lhs: Polynomial<CB::Expr>,
+        is_real: impl Into<CB::Expr> + Clone,
+    ) where
+        V: Into<CB::Expr>,
+        Limbs<V, P::Limbs>: Copy,
+    {
+        let p_modulus = Polynomial::from_iter(P::modulus_field_iter::<CB::F>().map(CB::Expr::from));
+        let p_carry: Polynomial<CB::Expr> = self.carry.into();
+        let p_vanishing = lhs - &(&p_carry * &p_modulus);
+        let p_witness: Polynomial<CB::Expr> = self.witness.0.iter().into();
+
+        let limb: CB::Expr = CB::F::from_u32(1 << P::NUM_BITS_PER_LIMB).into();
+        let offset: CB::Expr = CB::F::from_u32(EQUATION_WITNESS_OFFSET as u32).into();
+        let len = p_witness.coefficients().len();
+        let p_witness = p_witness - &Polynomial::new(vec![offset; len]);
+        let root_monomial = Polynomial::new(vec![-limb, CB::F::ONE.into()]);
+        for constraint in (p_vanishing - &(p_witness * root_monomial)).as_coefficients() {
+            builder.assert_zero(constraint);
+        }
+
+        builder.slice_range_check_u8(&self.result.0, is_real.clone());
+        builder.slice_range_check_u8(&self.carry.0[..P::NUM_LIMBS - 1], is_real.clone());
+        builder.slice_range_check_u16(&self.carry.0[P::NUM_LIMBS - 1..], is_real.clone());
+        builder.slice_range_check_u16(&self.witness.0, is_real);
     }
 }
 
