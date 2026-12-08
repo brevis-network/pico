@@ -59,6 +59,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   this fd needs a prover with it, as for the `Fp2` hooks above. The hook runs inside the write
   that asks it, for about 4 ms of host time on one core when there is a witness and 2 ms when
   there is none.
+- **A host hook for a witness of BLS12-381's final exponentiation**: fd 18
+  (`FD_BLS12_381_FINAL_EXP`). It answers an element `f` of `Fq12` with `c` such that
+  `c^lambda * conj(f)` lies in `Fq6`, for `lambda = q - x`, or with none; there is one exactly
+  when the final exponentiation of `f` is 1 (ePrint 2024/640 again, in the form gnark checks for
+  BLS12-381, where `c^lambda = f * s` for an `s` in `Fq6`). The guest checks the answer in proven
+  code. A guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above. The
+  hook runs inside the write that asks it, for about 2 ms of host time on one core, with a witness
+  or without.
 - **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
   `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
   On the snapshot pipeline, the default, each record is counted as the run hands it on and then
