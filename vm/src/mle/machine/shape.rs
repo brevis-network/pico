@@ -266,7 +266,9 @@ pub fn bucket_log_height(chip_name: &str, is_cpu_chunk: bool) -> usize {
 ///
 /// The envelope rows sit at [`MLE_CORE_ENVELOPE_ROWS`]; sorted by price they land between the
 /// classes, so a chunk a class holds can still take an envelope row that is cheaper and also
-/// holds it. The fitting tools and the corpus are not part of this repository.
+/// holds it. Rows 27 and 28 have lean copies ([`MLE_CORE_LEAN_ROWS`]) for chunks with few
+/// `MemoryLocal` and `SyscallRiscv` rows, which a chunk on the row takes when they hold it. The
+/// fitting tools and the corpus are not part of this repository.
 pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
     // row 0: 21 fit-set chunks; 27 corpus chunks; 168 ms; TI 0.25 x 2^29
     &[
@@ -1051,6 +1053,27 @@ pub const MLE_CORE_FITTED_ROWS: usize = 33;
 /// run log names them so a run's cost can be attributed to them.
 pub const MLE_CORE_ENVELOPE_ROWS: &[usize] = &[22, 23, 24, 27, 28, 29, 30, 31, 32];
 
+/// Lean copies of [`MLE_CORE_LADDER`] rows: the row with the listed chips lowered. A chunk the row
+/// holds takes its lean copy when the copy holds it too (`select_core_rung`), and the whitelist
+/// carries both (`core_rungs`).
+///
+/// The lowered chips are the two that send Global messages from a CPU chunk: what a chunk counts
+/// against a block's Global LogUp bound is set by their shape heights, not their real rows
+/// (`global_logup::chunk_count`). Envelope rows 27 and 28 give `MemoryLocal` 2^18 and 2^19 and
+/// `SyscallRiscv` 2^19, for chunks beyond the corpus, so a chunk on them counts 1,536 or 2,560
+/// units and a block of 1,352 chunks on row 27 alone reaches `MAX_COUNT`. A chunk can need one of
+/// them for its other chips and have few rows on these two: nearly every chunk of eight of the
+/// thirteen EEST `jumpdest_analysis` blocks at 150M gas, 22,183 and 8 rows in a typical one, five
+/// of the blocks past `MAX_COUNT` (pico#200). On the lean copies a chunk counts 257 units and
+/// those five 17% to 22% of `MAX_COUNT`.
+///
+/// A lean copy sits under its row on every chip, so it takes only chunks its row would take: a
+/// chunk holds the same row, or a cheaper copy of it.
+pub const MLE_CORE_LEAN_ROWS: &[(usize, &[(&str, usize)])] = &[
+    (27, &[("MemoryLocal", 16), ("SyscallRiscv", 10)]),
+    (28, &[("MemoryLocal", 16), ("SyscallRiscv", 10)]),
+];
+
 /// One precompile-family shape: the compute kind at a log height, its control sibling if it has
 /// one, and the companions the kind's event count drives. Byte and Program are pinned
 /// machine-wide and are not carried here.
@@ -1334,8 +1357,9 @@ pub fn mle_riscv_shapes() -> Vec<(String, Vec<(String, usize)>)> {
     let global = ("Global".to_string(), bucket_log_height("Global", false));
     let mut out = Vec::new();
 
-    for (i, unaligned, shape) in core_rungs() {
-        out.push((format!("core:class{i}:unaligned{unaligned}"), shape));
+    for (i, lean, unaligned, shape) in core_rungs() {
+        let lean = if lean { ":lean" } else { "" };
+        out.push((format!("core:class{i}{lean}:unaligned{unaligned}"), shape));
     }
     out.push((
         "core:catch-all".to_string(),
@@ -1670,6 +1694,8 @@ pub fn select_core_class(natural: &BTreeMap<String, usize>) -> Option<Vec<(Strin
 /// [`select_core_class`] plus WHICH rung was taken: a ladder row index, or `MLE_CORE_LADDER.len()`
 /// for the catch-all. The rung is what a run's cost has to be attributed to -- a chunk on the
 /// last rungs pays several times what one on a class does -- so `select_riscv_shape` logs it.
+/// A chunk on a row's lean copy ([`MLE_CORE_LEAN_ROWS`]) reports the row; [`is_lean_rung`] tells
+/// the two apart.
 pub fn select_core_rung(
     natural: &BTreeMap<String, usize>,
 ) -> Option<(usize, Vec<(String, usize)>)> {
@@ -1689,9 +1715,13 @@ pub fn select_core_rung(
         // A row's `MemoryUnaligned` entry is the most it holds, so `dominates` finds the first
         // row that holds the chunk; the chunk then takes that row at the smallest height that
         // holds its misaligned accesses, which is no costlier than any later row.
+        // A lean copy sits under its row, so trying it once the row holds the chunk moves no
+        // chunk to another row.
         let unaligned = natural.get("MemoryUnaligned").copied().unwrap_or(0);
         for (i, class) in MLE_CORE_LADDER.iter().enumerate() {
             if dominates(class) {
+                let lean = lean_row(i).filter(|lean| dominates(lean));
+                let class = lean.as_deref().unwrap_or(class);
                 return Some((i, core_rung_shape(class, unaligned_log_height(unaligned))));
             }
         }
@@ -1729,28 +1759,60 @@ fn core_rung_shape(class: &[(&str, usize)], unaligned: usize) -> Vec<(String, us
         .collect()
 }
 
-/// A core shape a ladder row proves under: `(row, MemoryUnaligned log height, shape)`.
-pub type CoreRung = (usize, usize, Vec<(String, usize)>);
+/// Ladder row `row` with the chips its [`MLE_CORE_LEAN_ROWS`] entry lowers, if it has one.
+pub fn lean_row(row: usize) -> Option<Vec<(&'static str, usize)>> {
+    let (_, lowered) = MLE_CORE_LEAN_ROWS.iter().find(|(r, _)| *r == row)?;
+    Some(
+        MLE_CORE_LADDER[row]
+            .iter()
+            .map(|&(name, log)| {
+                let lowered = lowered.iter().find(|(n, _)| *n == name);
+                (name, lowered.map_or(log, |(_, l)| *l))
+            })
+            .collect(),
+    )
+}
+
+/// Whether `shape`, taken on ladder row `row`, is that row's lean copy: it has the copy's height
+/// on every chip the copy lowers.
+pub fn is_lean_rung(row: usize, shape: &[(String, usize)]) -> bool {
+    MLE_CORE_LEAN_ROWS
+        .iter()
+        .find(|(r, _)| *r == row)
+        .is_some_and(|(_, lowered)| {
+            lowered
+                .iter()
+                .all(|(name, log)| shape.iter().any(|(n, h)| n == name && h == log))
+        })
+}
+
+/// A core shape a ladder row proves under: `(row, lean, MemoryUnaligned log height, shape)`,
+/// `lean` when it is the row's lean copy ([`MLE_CORE_LEAN_ROWS`]).
+pub type CoreRung = (usize, bool, usize, Vec<(String, usize)>);
 
 /// Every [`CoreRung`]: each row once per height of [`MLE_MEMORY_UNALIGNED_LOG_HEIGHTS`] up to its
-/// own entry, in ladder order and smallest height first.
+/// own entry, then its lean copy, if it has one, at the same heights; in ladder order and
+/// smallest height first.
 pub fn core_rungs() -> Vec<CoreRung> {
-    MLE_CORE_LADDER
-        .iter()
-        .enumerate()
-        .flat_map(|(i, class)| {
-            let most = class
-                .iter()
-                .find(|(n, _)| *n == "MemoryUnaligned")
-                .map(|(_, h)| *h)
-                .expect("every ladder row names MemoryUnaligned");
+    let mut rungs = Vec::new();
+    for (i, class) in MLE_CORE_LADDER.iter().enumerate() {
+        let most = class
+            .iter()
+            .find(|(n, _)| *n == "MemoryUnaligned")
+            .map(|(_, h)| *h)
+            .expect("every ladder row names MemoryUnaligned");
+        let heights = || {
             MLE_MEMORY_UNALIGNED_LOG_HEIGHTS
                 .iter()
                 .copied()
                 .filter(move |log| *log <= most)
-                .map(move |log| (i, log, core_rung_shape(class, log)))
-        })
-        .collect()
+        };
+        rungs.extend(heights().map(|log| (i, false, log, core_rung_shape(class, log))));
+        if let Some(lean) = lean_row(i) {
+            rungs.extend(heights().map(|log| (i, true, log, core_rung_shape(&lean, log))));
+        }
+    }
+    rungs
 }
 
 /// Whether a core shape is the catch-all row: every air at its `MLE_RISCV_MAIN_LOG_HEIGHTS`
@@ -1793,6 +1855,11 @@ pub fn select_riscv_shape(
             r if r >= MLE_CORE_FITTED_ROWS => format!("added{r}"),
             r if MLE_CORE_ENVELOPE_ROWS.contains(&r) => format!("envelope{r}"),
             r => format!("class{r}"),
+        };
+        let name = if is_lean_rung(rung, &class) {
+            format!("{name}-lean")
+        } else {
+            name
         };
         let unaligned = class
             .iter()
@@ -2015,13 +2082,14 @@ pub enum RecursionTier {
 /// the nearest row above it and the combine machine learns one child layout per row
 /// (`preregister_standard_shapes`).
 ///
-/// Of the 4,737 whitelist shapes, row 0 (W 21) holds 4,155: 90 core shapes (classes 0 to 13 at
+/// Of the 4,747 whitelist shapes, row 0 (W 21) holds 4,155: 90 core shapes (classes 0 to 13 at
 /// every `MemoryUnaligned` height, classes 14 to 20 at the lower ones), the 399 memory shapes and
 /// every precompile shape but keccak's, the two BLS12-381 G2 kinds' and 47 of
-/// Bls12381DoubleAssign's; row 1 (W 35) 381: 55 core shapes (classes 14 to 20 at the higher
-/// `MemoryUnaligned` heights, 21 to 27 and core row 34 at all), the 279 keccak shapes and those
-/// 47; row 2 (W 68) the 201 left, core classes 28 to 32, core row 33, the catch-all and the 171 G2
-/// shapes, which set its ExtAlu and MleOpen heights. A class moves up a row at a higher
+/// Bls12381DoubleAssign's; row 1 (W 35) 386: 60 core shapes (classes 14 to 20 at the higher
+/// `MemoryUnaligned` heights, 21 to 27, row 27's lean copy and core row 34 at all), the 279
+/// keccak shapes and those 47; row 2 (W 68) the 206 left, core classes 28 to 32, row 28's lean
+/// copy, core row 33, the catch-all and the 171 G2 shapes, which set its ExtAlu and MleOpen
+/// heights. A class moves up a row at a higher
 /// `MemoryUnaligned` height on the convert program's `Poseidon2Packed` table, which the taller
 /// trace lengthens past row 0's 2^17 (class 19 from 2^17 to 2^18 at 2^16 misaligned rows). Row 2
 /// sits over row 1 on every chip (`convert_ladder_rows_close_under_the_last`). Of the 4,713
@@ -2661,7 +2729,7 @@ mod tests {
     /// shipped-artifact test derives the same count from the config and holds the artifact to it.
     #[test]
     fn the_whitelist_shape_count_is_pinned() {
-        assert_eq!(mle_riscv_shapes().len(), 4_737, "riscv whitelist shapes");
+        assert_eq!(mle_riscv_shapes().len(), 4_747, "riscv whitelist shapes");
     }
 
     /// A core chunk takes its ladder row at the smallest `MemoryUnaligned` height that holds its
@@ -2782,16 +2850,17 @@ mod tests {
                 })
                 .sum()
         };
-        for (r, unaligned, row) in core_rungs() {
+        for (r, lean, unaligned, row) in core_rungs() {
             let ti = ti(&row);
+            let lean = if lean { " (lean)" } else { "" };
             eprintln!(
-                "core ladder row {r}, MemoryUnaligned 2^{unaligned}: TI {:.4} x 2^29",
+                "core ladder row {r}{lean}, MemoryUnaligned 2^{unaligned}: TI {:.4} x 2^29",
                 ti as f64 / (1u64 << 29) as f64
             );
             assert!(
                 ti < 1 << 29,
-                "core ladder row {r} with MemoryUnaligned at 2^{unaligned}: TI = {ti} = {:.3} x \
-                 2^29 crosses the GPU line",
+                "core ladder row {r}{lean} with MemoryUnaligned at 2^{unaligned}: TI = {ti} = \
+                 {:.3} x 2^29 crosses the GPU line",
                 ti as f64 / (1u64 << 29) as f64
             );
         }
@@ -2831,6 +2900,76 @@ mod tests {
             MLE_CORE_ENVELOPE_ROWS.windows(2).all(|w| w[0] < w[1]),
             "envelope rows are listed in ladder order"
         );
+    }
+
+    /// A lean copy lowers chips its row names, each strictly and to a height the whitelist can
+    /// carry, so it sits under its row and a shape on it is told from one on the row.
+    #[test]
+    fn lean_rows_sit_under_their_rows() {
+        assert!(
+            MLE_CORE_LEAN_ROWS.windows(2).all(|w| w[0].0 < w[1].0),
+            "lean rows are listed in ladder order, one entry a row"
+        );
+        for (r, lowered) in MLE_CORE_LEAN_ROWS {
+            assert!(
+                *r < MLE_CORE_LADDER.len(),
+                "lean row {r} is past the ladder"
+            );
+            assert!(!lowered.is_empty(), "lean row {r} lowers nothing");
+            for (name, log) in *lowered {
+                assert_ne!(
+                    *name, "MemoryUnaligned",
+                    "lean row {r}: MemoryUnaligned floats"
+                );
+                let (_, row_log) = MLE_CORE_LADDER[*r]
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("lean row {r} lowers {name}, which the row lacks"));
+                assert!(
+                    (MLE_MIN_LOG_HEIGHT..*row_log).contains(log),
+                    "lean row {r}: {name} at 2^{log} is not under the row's 2^{row_log}"
+                );
+            }
+        }
+    }
+
+    /// A chunk a row holds takes the row's lean copy exactly when the copy holds it too, stays on
+    /// the row either way, and the shape it takes is a whitelist shape.
+    #[test]
+    fn a_chunk_takes_the_lean_copy_when_it_holds_it() {
+        for (r, lowered) in MLE_CORE_LEAN_ROWS {
+            let lean = lean_row(*r).unwrap();
+            let at = |chips: &[(&str, usize)]| -> BTreeMap<String, usize> {
+                chips
+                    .iter()
+                    .filter(|(n, _)| *n != "MemoryUnaligned")
+                    .map(|(n, log)| (n.to_string(), 1usize << log))
+                    .collect()
+            };
+            let mut cases = vec![(at(&lean), true)];
+            for (name, log) in *lowered {
+                let mut over = at(&lean);
+                over.insert(name.to_string(), (1 << log) + 1);
+                cases.push((over, false));
+            }
+            for (natural, want_lean) in cases {
+                let (rung, mut shape) = select_core_rung(&natural).expect("the row holds it");
+                assert_eq!(rung, *r, "{natural:?}");
+                assert_eq!(is_lean_rung(rung, &shape), want_lean, "{natural:?}");
+                let class = if want_lean {
+                    &lean[..]
+                } else {
+                    MLE_CORE_LADDER[*r]
+                };
+                assert_eq!(
+                    shape,
+                    core_rung_shape(class, MLE_MEMORY_UNALIGNED_LOG_HEIGHTS[0]),
+                    "{natural:?}"
+                );
+                shape.sort();
+                assert!(whitelist_shapes().contains(&shape), "{natural:?}");
+            }
+        }
     }
 
     /// `select_convert_row` takes the first row that holds a program and relies on the last row
