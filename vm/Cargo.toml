@@ -69,7 +69,8 @@ lazy_static.workspace = true
 log.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
-# Fq12 for the hook that finds a witness of BN254's final exponentiation.
+# Fq12 for the hooks that find a witness of BN254's and BLS12-381's final exponentiation.
+ark-bls12-381 = "0.5"
 ark-bn254 = "0.5"
 ark-ff = "0.5"
 num.workspace = true
