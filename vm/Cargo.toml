@@ -109,6 +109,8 @@ tikv-jemallocator = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "zkvm"))'.dependencies]
 pico-verifier = { workspace = true, features = ["codec"] }
+# Packs the Global tables a block keeps until its group proofs (`mle::machine::packed_rows`).
+zstd.workspace = true
 
 [dev-dependencies]
 alloy-primitives = "1.2.1"
@@ -127,7 +129,10 @@ libc = { version = "0.2", optional = true }
 [features]
 default = ["rayon", "strict", "multi-field-transcript"]
 bigint-rug = ["rug"] # curves
-tcmalloc = ["dep:tcmalloc", "dep:libc"]
+# tcmalloc's `calloc` writes every page of a large zeroed allocation, where the system allocator
+# maps fresh zero pages, so with it the emulator's memories would be resident in full from the
+# start. `mmap-memory` maps them instead, and comes with it.
+tcmalloc = ["dep:tcmalloc", "dep:libc", "mmap-memory"]
 jemalloc = ["dep:tikv-jemallocator"]
 rayon = ["dep:rayon", "dep:rayon-scan", "p3-maybe-rayon/parallel", "parallel"]
 strict = []
