@@ -6,8 +6,8 @@
 //! `chips::precompiles::edwards::tests`; it appears here for the requests those tests leave out.
 
 use super::{
-    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_EDDECOMPRESS, FD_FP2_INV,
-    FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
+    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_BN254_FINAL_EXP, FD_EDDECOMPRESS,
+    FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -37,7 +37,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17]);
 }
 
 #[test]
@@ -53,6 +53,7 @@ fn every_hook_gives_its_known_answers() {
         (FD_FP2_INV, fp2_inverse_cases()),
         (FD_FP2_SQRT, fp2_sqrt_cases()),
         (FD_SECP256K1_GLV, secp256k1_glv_cases()),
+        (FD_BN254_FINAL_EXP, bn254_final_exp_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -585,6 +586,241 @@ fn a_glv_split_recombines_to_its_scalar_and_fits() {
         let k1 = signed(&answer[1..17], answer[0] & 1 == 1);
         let k2 = signed(&answer[17..], answer[0] & 2 == 2);
         assert_eq!((k1 + k2 * &lambda) % &n, k);
+    }
+}
+
+/// The twelve coefficients of an element of BN254's `Fq12`, 32 bytes each. 1 has the witness
+/// `c = 1`, `i = 0`. Elements without a witness are in the test below: none is short to write.
+fn bn254_final_exp_cases() -> Vec<Case> {
+    let q = Bn254BaseField::modulus();
+    let element = |coefficients: &[(usize, &BigUint)]| {
+        let mut bytes = vec![0; 384];
+        for (position, value) in coefficients {
+            bytes[32 * position..32 * (position + 1)].copy_from_slice(&be(value, 32));
+        }
+        bytes
+    };
+    let one = BigUint::one();
+    let witness = |i: u8, c: Vec<u8>| Some(vec![[vec![1, i], c].concat()]);
+    vec![
+        (element(&[(0, &one)]), witness(0, element(&[(0, &one)]))),
+        // Zero has no witness either.
+        (element(&[]), Some(vec![vec![0]])),
+        // Not twelve coefficients, and a coefficient at the modulus.
+        (vec![0; 383], None),
+        (vec![0; 385], None),
+        (element(&[(0, &q)]), None),
+        (element(&[(0, &one), (11, &q)]), None),
+    ]
+}
+
+/// The guest checks `c != 0` and `f * w^i = c^lambda`. The hook has to give it that whenever the
+/// final exponentiation of `f` is 1, which is the case of an `r`-th power, and say it has no
+/// witness otherwise.
+#[test]
+fn a_final_exponentiation_witness_satisfies_the_guests_equation() {
+    let hook = default_hook_map()[&FD_BN254_FINAL_EXP];
+    let q = Bn254BaseField::modulus();
+    let x = BigUint::from(4965661367192848881u64);
+    let r = 36u8 * x.pow(4) + 36u8 * x.pow(3) + 18u8 * x.pow(2) + 6u8 * &x + 1u8;
+    let lambda = 6u8 * &x + 2u8 + &q + q.pow(3) - q.pow(2);
+
+    // Fq12 as six coefficients in Fq2 of 1, s, ..., s^5 with s^6 = 9 + u: plain integers, apart
+    // from the hook's arithmetic. In the hook's layout the coefficients of s^0, s^2, s^4 come
+    // first, then those of s^1, s^3, s^5.
+    type F2 = (BigUint, BigUint);
+    let mul2 = |a: &F2, b: &F2| -> F2 {
+        (
+            (&a.0 * &b.0 + &q * &q - &a.1 * &b.1) % &q,
+            (&a.0 * &b.1 + &a.1 * &b.0) % &q,
+        )
+    };
+    let add2 = |a: &F2, b: &F2| -> F2 { ((&a.0 + &b.0) % &q, (&a.1 + &b.1) % &q) };
+    let zero2 = || (BigUint::zero(), BigUint::zero());
+    let xi: F2 = (BigUint::from(9u8), BigUint::one());
+    let mul = |a: &[F2; 6], b: &[F2; 6]| -> [F2; 6] {
+        let mut wide: Vec<F2> = (0..11).map(|_| zero2()).collect();
+        for i in 0..6 {
+            for j in 0..6 {
+                wide[i + j] = add2(&wide[i + j], &mul2(&a[i], &b[j]));
+            }
+        }
+        for k in (6..11).rev() {
+            let folded = mul2(&wide[k], &xi);
+            wide[k - 6] = add2(&wide[k - 6], &folded);
+        }
+        core::array::from_fn(|i| wide[i].clone())
+    };
+    let one = || -> [F2; 6] {
+        core::array::from_fn(|i| {
+            if i == 0 {
+                (BigUint::one(), BigUint::zero())
+            } else {
+                zero2()
+            }
+        })
+    };
+    let pow = |a: &[F2; 6], e: &BigUint| -> [F2; 6] {
+        let mut res = one();
+        for i in (0..e.bits()).rev() {
+            res = mul(&res, &res);
+            if e.bit(i) {
+                res = mul(&res, a);
+            }
+        }
+        res
+    };
+    const ORDER: [usize; 6] = [0, 2, 4, 1, 3, 5];
+    let to_bytes = |a: &[F2; 6]| -> Vec<u8> {
+        ORDER
+            .iter()
+            .flat_map(|&i| [be(&a[i].0, 32), be(&a[i].1, 32)].concat())
+            .collect()
+    };
+    let from_bytes = |bytes: &[u8]| -> [F2; 6] {
+        let mut a = one();
+        for (k, &i) in ORDER.iter().enumerate() {
+            a[i] = (
+                BigUint::from_bytes_be(&bytes[64 * k..64 * k + 32]),
+                BigUint::from_bytes_be(&bytes[64 * k + 32..64 * k + 64]),
+            );
+        }
+        a
+    };
+
+    // w = s^((q^12 - 1) / 27), and a few elements that are not special.
+    let s: [F2; 6] = core::array::from_fn(|i| {
+        if i == 1 {
+            (BigUint::one(), BigUint::zero())
+        } else {
+            zero2()
+        }
+    });
+    let w = pow(&s, &((q.pow(12) - 1u8) / 27u8));
+    let mut seed = (BigUint::from(3u8), BigUint::from(5u8));
+    let mut element = || -> [F2; 6] {
+        core::array::from_fn(|_| {
+            seed = mul2(&seed, &seed);
+            seed.0 += 7u8;
+            (seed.0.clone() % &q, seed.1.clone())
+        })
+    };
+
+    let mut seen = [false; 3];
+    for _ in 0..6 {
+        let g = element();
+        // An r-th power: its final exponentiation is 1.
+        let f = pow(&g, &r);
+        let answer = hook(&to_bytes(&f));
+        let [answer] = answer.as_slice() else {
+            panic!("one value, not {}", answer.len());
+        };
+        assert_eq!((answer.len(), answer[0]), (386, 1));
+        let i = usize::from(answer[1]);
+        assert!(i < 3);
+        seen[i] = true;
+        let c = from_bytes(&answer[2..]);
+        assert_ne!(c, core::array::from_fn(|_| zero2()));
+        let scaled = (0..i).fold(f.clone(), |scaled, _| mul(&scaled, &w));
+        assert_eq!(pow(&c, &lambda), scaled);
+
+        // The element it was a power of is not one itself.
+        assert_eq!(hook(&to_bytes(&g)), vec![vec![0]]);
+    }
+    assert!(seen.iter().filter(|seen| **seen).count() >= 2);
+}
+
+type Bn254FinalExpKnownAnswer = (&'static [(usize, u64)], u8, [&'static str; 12]);
+
+/// What the host answers for three elements whose final exponentiation is 1, `g^r` for a `g`
+/// with a few small coefficients, one for each `i`: `(g, i, c)`, `g` as the positions of its
+/// coefficients that are not 0 in the request's layout and their values, `c` as its twelve
+/// coefficients. The `bn` fork's tests hold the same three and pass them through the guest's
+/// check, so a change on either side to `w`, to the layout, or to which `c` the host picks fails
+/// one of the two. Computed in plain integers, apart from both.
+const BN254_FINAL_EXP_KNOWN_ANSWERS: [Bn254FinalExpKnownAnswer; 3] = [
+    (
+        &[(0, 1), (6, 1)],
+        0,
+        [
+            "2b54539a147ee962f043af46cd97fbeb4f6a097e501e79c3101c6f22c53f7928",
+            "00b952d8618256d5f2de0f7e5550ad78a9a0bae3499a5b0afd57a55a96df62d2",
+            "07915597dc0f05077f7b986123f4b9742fb1f16178f7fef5233111b323fcee0a",
+            "0a4d093ec7dffa3b6834a70cd1e930308cfee7bdda9339bd638190b6a00cc2a7",
+            "1febb932cec3b4929494a0d9df8f70211c4cafc858a09ab77be3f590adabe689",
+            "07ef2e7c016b3ee0778bdf8efe1eb763a43d7d2637425b88247c1b4ff424609c",
+            "0056b97bf35065a05495377433d20f6c4ac0f3558b3d6f903cde846cea1aa62c",
+            "07cdf7ee8cbd9b38b80650b4db1fbcbf0f7c030d6553af22b5fe8a20aefbf5d0",
+            "013fd9d20130bcf2a4bf2b63a04127ef5ec683341b10eb5ea029c047204f2135",
+            "29b9cddcb800808f7b2cfa8592b9a4567d81d8fefb6bdfecad9f851ba4d54a94",
+            "2291f1e5c167f9c79779a78c29e5ad7227d9146d045019e70077d1b8ad8cea41",
+            "27b621067ea3979af2b9fee28edf4010821a2cfc0f73f4373a2da5ded92ed239",
+        ],
+    ),
+    (
+        &[(0, 6), (6, 1), (8, 2)],
+        1,
+        [
+            "22736e63e3467ad29a5fd46b5ca02ea7d41ae6f819bb42e7b59c2fca9da5afaf",
+            "0cceb5c53558958df89136bbc8b77697027a2557886033518c80b165b4817f57",
+            "0e0cbb2409c4f293393cd1a6d6cd5187da03242451d305471927603e6e178c23",
+            "13415b3f0161709d33a4eb1e498517e7d6b9c9e0c543df675850cbd456b80b06",
+            "282a7afa5dccd41dc0fa617a427222e935c79d510ab1a3a2d2852fa69eb9bc95",
+            "06d6db992338eab8f5d614ed9e4904492a63d2502895120c9c05f1b805785b6d",
+            "12da688bdd4595d89043c189572d8fda3984eac23d2f231a30ea37c8cb3beca9",
+            "0afa7b2f2eb10331025d8814eb520ab2296bfd462176e359cc56a34932418301",
+            "0c6432533e926503a860362e444d92f2ae8a98956fb25964fc96e6cbdc9df992",
+            "26d87756ce7fa9bbcbae2287bdd8e7bcd88c2f00faf6542713fe83a211af9dab",
+            "1f84e3b89737f5c859a12de98616c460f459e552504d6fee181671e88380d4e0",
+            "002a4f32167d6207742a1806a173fbd30c9dc996ab4663177181b1630813ff22",
+        ],
+    ),
+    (
+        &[(0, 3), (1, 1), (6, 5)],
+        2,
+        [
+            "174c5d8b3672740153b60706f7846fd211349dc562e6132dc0463f51d299d472",
+            "11a358b0f7628134fa874ead4fa717c123127dbd967c01ef83350edb90a1e081",
+            "014354bfa56951021e7d9a945bd374a47a3b13c7560d7bfe5e2858ae8629c313",
+            "133b3647195af7fcc570129a599e0f76d534cb753a170b97c2c5fddf89a94713",
+            "0e94f84d457049c902ef656bbac941a497358fcd14a75b1b4f325fd173af4273",
+            "124d6ac69843225d8e6644cda517a2aa86efa9735e60489cd09b4174ee49dba1",
+            "11ff43a38ca9635a3a39a1a91f49f740de39e6f1d8232b732970e08c4e1996cb",
+            "102edc84068e3a95eaceb3c9342a5b183b225abce6890a6744e2f96c80165fa4",
+            "1b2f938e3d4db9aecb0119ccf059e716cd5d8efe113ce3ed8360be363960e47a",
+            "014c12cb2dd7324a8ecf3bc2f8e86b364a5141a4b684862a17592a0fba735e43",
+            "1cffeab4173c5b9b91766f4a5f3b481a4d489ca115f8b8710a0205131d54a61f",
+            "2ac350a042440451ff31581238699090cd57349da6c33bd0e7bc20211b1d1381",
+        ],
+    ),
+];
+
+#[test]
+fn the_final_exponentiation_hook_gives_its_known_answers() {
+    use ark_bn254::{Fq, Fq12, Fq2, Fq6, Fr};
+    use ark_ff::{BigInteger, Field, PrimeField};
+
+    let hook = default_hook_map()[&FD_BN254_FINAL_EXP];
+    for (g, i, c) in BN254_FINAL_EXP_KNOWN_ANSWERS {
+        let mut layout = vec![0; 384];
+        for &(position, value) in g {
+            layout[32 * position + 24..32 * (position + 1)].copy_from_slice(&value.to_be_bytes());
+        }
+        let fq = |k: usize| Fq::from_be_bytes_mod_order(&layout[32 * k..32 * (k + 1)]);
+        let fq2 = |k: usize| Fq2::new(fq(2 * k), fq(2 * k + 1));
+        let g = Fq12::new(
+            Fq6::new(fq2(0), fq2(1), fq2(2)),
+            Fq6::new(fq2(3), fq2(4), fq2(5)),
+        );
+        let f = g.pow(Fr::MODULUS);
+        let request: Vec<u8> = [f.c0, f.c1]
+            .into_iter()
+            .flat_map(|fq6| [fq6.c0, fq6.c1, fq6.c2])
+            .flat_map(|fq2| [fq2.c0, fq2.c1])
+            .flat_map(|fq| fq.into_bigint().to_bytes_be())
+            .collect();
+        let answer = [vec![1, i], unhex(&c.concat())].concat();
+        assert_eq!(hook(&request), vec![answer], "i = {i}");
     }
 }
 
