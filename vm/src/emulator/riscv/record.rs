@@ -309,15 +309,13 @@ const TAIL_GKR_PROGRAM_INTERACTIONS: u64 = 2;
 ///     be 61, which is what this entry held before that.
 ///     SHA_COMPRESS 99 = 3 + (mem 4 + 3×AddrAdd 3) + (6×rot 4 + 7×xor 4 + 5×and 4 +
 ///     add5 3 + 3×add 2) + add 2 (precompiles/sha256/compress/constraints.rs).
-///   - Weierstrass add 1130 = 1121 + 3×2 + 3 (secp256k1 = bn254: 32 limbs, 62 witness,
-///     8 words/point, add = 22·WCP + 10·(L+W) + 5).
-///     **Double is 1226, not 1126 + 3×1 + 3** — its AIR gained far more than the address gadget in
-///     the upstream chip-completeness work, so the old closed form no longer predicts it.
-///     Take the measured number; the test below is what pins it
-///     (precompiles/weierstrass/weierstrass_{add,double}.rs).
-///   - Fp/Fp2, all 3×2 + 3 (bn254: L=32 W=62 WFE=4 WCP=8; bls381: L=48 W=94 WFE=6 WCP=12):
-///     fp = 22·WFE + (L+W) + 7 ⇒ 195 / 287; fp2 addsub = 22·WCP + 2·(L+W) + 8 ⇒ 378;
-///     fp2 mul = 22·WCP + 6·(L+W) + 8 ⇒ 754 / 1130 (precompiles/fptower/*.rs).
+///   - Weierstrass add 570 and double 572 (secp256k1 = bn254): measured. Both chips check a few
+///     field equations rather than one field op per value, so the per-op closed form no longer
+///     applies; the test below pins them (precompiles/weierstrass/weierstrass_{add,double}.rs).
+///   - Fp/Fp2 add/sub, all 3×2 + 3 (bn254: L=32 W=62 WFE=4 WCP=8; bls381: L=48 W=94 WFE=6
+///     WCP=12): fp = 22·WFE + (L+W) + 7 ⇒ 195 / 287; fp2 addsub = 22·WCP + 2·(L+W) + 8 ⇒ 378.
+///     Fp2 mul 380 / 564 is measured, folded into two equations like the curve ops
+///     (precompiles/fptower/*.rs).
 ///   - UINT256_MUL 240 = 231 + 3×2 + 3, 231 = 33·WFE + (L+W=95) + 4
 ///     (precompiles/uint256/constraints.rs).
 ///   - BLS12381 G2 add and double (precompiles/bls12381_g2): above the catch-all, so both need
@@ -330,13 +328,13 @@ fn tail_gkr_interactions(syscall_code: SyscallCode) -> Option<u64> {
         SyscallCode::KECCAK_PERMUTE => 280,
         SyscallCode::SHA_EXTEND => 81,
         SyscallCode::SHA_COMPRESS => 99,
-        SyscallCode::SECP256K1_ADD | SyscallCode::BN254_ADD => 1130,
-        SyscallCode::SECP256K1_DOUBLE | SyscallCode::BN254_DOUBLE => 1226,
+        SyscallCode::SECP256K1_ADD | SyscallCode::BN254_ADD => 570,
+        SyscallCode::SECP256K1_DOUBLE | SyscallCode::BN254_DOUBLE => 572,
         SyscallCode::BN254_FP_ADD => 195,
         SyscallCode::BN254_FP2_ADD => 378,
-        SyscallCode::BN254_FP2_MUL => 754,
+        SyscallCode::BN254_FP2_MUL => 380,
         SyscallCode::BLS12381_FP_ADD => 287,
-        SyscallCode::BLS12381_FP2_MUL => 1130,
+        SyscallCode::BLS12381_FP2_MUL => 564,
         SyscallCode::UINT256_MUL => 240,
         SyscallCode::BLS12381_G2_ADD => 4670,
         SyscallCode::BLS12381_G2_DOUBLE => 4966,
