@@ -108,7 +108,7 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   chunk of these blocks needs one of the two rows for its other tables, and holds some 22,000
   `MemoryLocal` rows and a handful of syscalls. Two new ladder entries precede those rows, with
   `MemoryLocal` at 2^16 and `SyscallRiscv` at 2^10. All thirteen fixtures prove at 150M and 200M gas,
-  the five at 17% to 22% of the bound and 23% to 29%. The whitelist is rebuilt with the ten new shapes, so its root changes. (#200)
+  the five at 17% to 22% of the bound and 23% to 29%. The whitelist gains ten shapes and its root changes. (#200)
 
 ## Performance
 
