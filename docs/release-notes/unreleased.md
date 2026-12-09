@@ -67,6 +67,15 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   code. A guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above. The
   hook runs inside the write that asks it, for about 2 ms of host time on one core, with a witness
   or without.
+- **A host hook for the slopes of BN254's Miller-loop lines in affine coordinates**: fd 19
+  (`FD_BN254_G2_SLOPES`). It answers a point `Q` of G2, with `pi(Q)` and `-pi^2(Q)`, with the
+  slope of each of the 87 steps that precompute the lines for `Q` in affine coordinates: a
+  doubling for each digit of the `bn` fork's `ATE_LOOP_COUNT_NAF`, an addition of `Q` or `-Q` for
+  each digit that is not zero, then the addition of `pi(Q)` and the line through `-pi^2(Q)`. When
+  a step divides by zero it answers with none, and the guest falls back to projective
+  coordinates. The guest checks each slope with one multiplication in `Fq2`. A guest that writes
+  to this fd needs a prover with it, as for the `Fp2` hooks above. The hook runs inside the write
+  that asks it, for about 0.36 ms of host time on one core.
 - **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
   `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
   On the snapshot pipeline, the default, each record is counted as the run hands it on and then
