@@ -1,4 +1,5 @@
 mod bls;
+mod bls12_381_final_exp;
 mod bn254_final_exp;
 mod ecrecover;
 pub mod ed_decompress;
@@ -42,6 +43,9 @@ pub const FD_SECP256K1_GLV: u32 = 16;
 /// The file descriptor through which to access `hook_bn254_final_exp`.
 pub const FD_BN254_FINAL_EXP: u32 = 17;
 
+/// The file descriptor through which to access `hook_bls12_381_final_exp`.
+pub const FD_BLS12_381_FINAL_EXP: u32 = 18;
+
 pub fn default_hook_map() -> HashMap<u32, Hook> {
     let hooks: [(u32, Hook); _] = [
         (SECP256K1_ECRECOVER, ecrecover::ecrecover),
@@ -54,6 +58,10 @@ pub fn default_hook_map() -> HashMap<u32, Hook> {
         (FD_FP2_SQRT, fp2::hook_fp2_sqrt),
         (FD_SECP256K1_GLV, glv::hook_secp256k1_glv),
         (FD_BN254_FINAL_EXP, bn254_final_exp::hook_bn254_final_exp),
+        (
+            FD_BLS12_381_FINAL_EXP,
+            bls12_381_final_exp::hook_bls12_381_final_exp,
+        ),
     ];
     HashMap::from_iter(hooks)
 }
