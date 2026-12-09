@@ -1,13 +1,13 @@
 {
   "generated_by": "cargo run --release -p pico-vm --example mle_soundness_manifest",
-  "commit": "b42602b79c170b564ce103b9c9e15f8a834dbb07",
+  "commit": "edfb5ef90d63b0da8aad6a2eda5d574667f696f0",
   "dirty": false,
   "dirty_paths": [],
   "calculator": "closed-form",
   "program": "perf/bench_data/rv64/fib-elf, n = 10",
   "global_logup": {"bits": 133.95456126446285, "riscv_log_stacked_height": 23, "max_interaction_count": 2130706433, "log_max_message_length": 7, "pow_bits": 18, "first_whir_round_within_unique_decoding": true, "count_unit_rows": 1024, "max_count": 2076672, "note": "the alpha/beta round of a block's global LogUp, which the group proofs share and none of them contains: scored under the group machines' parameters as a proof's own LogUp round is. The tree's root bounds the real rows of each direction below the field's order (the count, in units of count_unit_rows, is at most max_count), and a table is opened under a first WHIR round within the unique-decoding radius"},
   "shipped_whitelist": "vm/src/mle/shape_vk_bins/mle_vk_map_kb.bin",
-  "apex": {"vk_root": [2130289018, 240945508, 1894287041, 528528979, 1442804372, 1325544187, 796778444, 1056442296], "riscv_vk_pre_hash": [2066182718, 1886770935, 1723441199, 1323362550, 659656536, 524494193, 1497557534, 378161217]},
+  "apex": {"vk_root": [1964897987, 670549630, 1772641239, 822128193, 1680287570, 264618994, 1826252356, 215125513], "riscv_vk_pre_hash": [2066182718, 1886770935, 1723441199, 1323362550, 659656536, 524494193, 1497557534, 378161217]},
   "onchain_test_keys": {"source": "contracts/test/dev/manifest.json", "vk_root": [1809011461, 1538953797, 415712819, 1237881923, 1668336160, 331430868, 711920165, 202585591], "circuit_sha256": "84d798d53acd884fd0e20f4b20b29c03284e84e4484b9d97485602c9eee89d43", "nb_constraints": 7256115, "gnark": "v0.14.0", "note": "test keys from a single-process Groth16 setup (contracts/README.md); a deployment needs a setup ceremony"},
   "not_generated": [],
   "proof_shapes": {
@@ -360,9 +360,9 @@
     {
       "machine": "convert",
       "mode": "whitelist",
-      "role": "ladder row 2 (C2), shape `core:class29:unaligned10`",
+      "role": "ladder row 2 (C2), shape `core:class28:unaligned10`",
       "vk_pre_hash": [121955144, 1890528783, 821040813, 1149768326, 484568486, 1841613307, 1074970500, 794916101],
-      "merged_preprocessed_commit": [109648968, 980103656, 649892887, 1785179936, 180092459, 1903047964, 949320080, 2069929998],
+      "merged_preprocessed_commit": [2038558132, 2023252766, 423392703, 1822460004, 1349315558, 1087856713, 725278517, 468330054],
       "shape": {"num_airs": 21, "max_constraints_per_air": 170, "max_interactions_per_air": 34, "num_trace_columns": 1409, "log_stacked_height": 21},
       "params": {"l_skip":4,"n_stack":17,"w_stack":2048,"log_blowup":2,"whir":{"k":4,"rounds":[{"num_queries":160},{"num_queries":114},{"num_queries":109}],"mu_pow_bits":13,"query_phase_pow_bits":20,"folding_pow_bits":4,"proximity":"UniqueDecoding"},"logup":{"max_interaction_count":2130706433,"log_max_message_length":7,"pow_bits":18,"challenge_mode":"Internal"},"max_constraint_degree":4},
       "soundness": {"logup_bits": 133.95456126446285, "gkr_sumcheck_bits": 152.9434234372463, "gkr_batching_bits": 153.9434234372463, "zerocheck_sumcheck_bits": 148.71460474675044, "constraint_batching_bits": 147.29237174606737, "stacked_reduction_bits": 143.48296754093667, "whir_bits": 128.3862126451148, "total_bits": 128.3862126451148},
