@@ -1778,14 +1778,11 @@ fn core_rung_shape(class: &[(&str, usize)], unaligned: usize) -> Vec<(String, us
 pub type CoreRung = (usize, usize, Vec<(String, usize)>);
 
 /// Every [`CoreRung`]: each row once per height of [`MLE_MEMORY_UNALIGNED_LOG_HEIGHTS`] up to its
-/// own entry, in whitelist leaf order and smallest height first.
+/// own entry, in ladder order and smallest height first.
 pub fn core_rungs() -> Vec<CoreRung> {
-    // The published whitelist puts each wider row before its smaller sibling.
-    // First-fit selection needs the opposite order for these two pairs.
-    let mut rows: Vec<_> = MLE_CORE_LADDER.iter().enumerate().collect();
-    rows.swap(27, 28);
-    rows.swap(29, 30);
-    rows.into_iter()
+    MLE_CORE_LADDER
+        .iter()
+        .enumerate()
         .flat_map(|(i, class)| {
             let most = class
                 .iter()
