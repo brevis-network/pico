@@ -24,6 +24,7 @@ use crate::{
             riscv_ecall::EcallChip,
             riscv_global::GlobalChip,
             riscv_memory::{
+                copy::{event::MemoryCopyEvent, MemoryCopyChip},
                 initialize_finalize::{
                     MemoryChipType::{self, Finalize, Initialize},
                     MemoryInitializeFinalizeChip,
@@ -135,6 +136,7 @@ define_chip_type!(
         (MemoryLocal, MemoryLocalChip),
         (MemoryReadWrite, MemoryReadWriteChip),
         (MemoryUnaligned, MemoryUnalignedChip),
+        (MemoryCopy, MemoryCopyChip),
         (DivRem, DivRemChip),
         (Mul, MulChip),
         (Lt, LtChip),
@@ -232,6 +234,8 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // The misaligned loads and stores: `air_id::MEM_UNALIGNED`, after the Ed25519
             // pair; like them it changes every convert VK.
             Self::MemoryUnaligned(Default::default()),
+            // MEMCPY and MEMSET, proven in the chunk: `air_id::MEM_COPY`, the last air.
+            Self::MemoryCopy(Default::default()),
             Self::DivRem(Default::default()),
             Self::Mul(Default::default()),
             Self::Lt(Default::default()),
@@ -353,6 +357,8 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // same reason.
             Self::Blake2bControl(Default::default()),
             Self::Blake2bRound(Default::default()),
+            // MEMCPY and MEMSET: host tracegen as well, appended last for the same reason.
+            Self::MemoryCopy(Default::default()),
         ]
         .map(MetaChip::<F, RiscvChipType<F>>::new)
         .into()
@@ -372,7 +378,7 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             .alu_ops(AluStream::Sub)
             .counts([Opcode::SUB, Opcode::SUBW]);
         let alu_len = |stream| record.alu_ops(stream).len();
-        vec![
+        let mut heights = vec![
             (Self::Cpu(Default::default()).name(), steps.len()),
             // NOTE: the Ecall chip is intentionally NOT listed here: the shape
             // specs carry no `Ecall` entry and `find_shape_from_allowed_heights` fails on
@@ -436,7 +442,18 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // One row per cross-chunk event.
             (Self::Global(Default::default()).name(), num_global_events),
             (Self::SyscallRiscv(SyscallChip::riscv()).name(), syscalls),
-        ]
+        ];
+        // `MemoryCopy` is present only where the chunk runs a MEMCPY or MEMSET call: a chunk
+        // without one keeps the shape it had before the chip existed (`select_core_rung`).
+        let copy_rows: usize = record
+            .memory_copy_events
+            .iter()
+            .map(MemoryCopyEvent::rows)
+            .sum();
+        if copy_rows > 0 {
+            heights.push((Self::MemoryCopy(Default::default()).name(), copy_rows));
+        }
+        heights
     }
 
     pub(crate) fn get_memory_init_final_heights(record: &EmulationRecord) -> Vec<(String, usize)> {
@@ -499,6 +516,7 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             Self::MemoryLocal(Default::default()),
             Self::MemoryReadWrite(Default::default()),
             Self::MemoryUnaligned(Default::default()),
+            Self::MemoryCopy(Default::default()),
             Self::Global(Default::default()),
             Self::SyscallRiscv(SyscallChip::riscv()),
         ]

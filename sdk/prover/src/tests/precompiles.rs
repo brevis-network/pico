@@ -1,5 +1,6 @@
 //! Guests that call the poseidon2 and Ed25519 precompiles, proved: the fixtures that say the MLE
-//! RISC-V air table holds those three airs (ids 47, 48 and 49).
+//! RISC-V air table holds those three airs (ids 47, 48 and 49). The memory-functions guest is here
+//! too, for `MemoryCopy` (air 55).
 //!
 //! Each is first checked to call its precompiles -- a guest that fell back to software would prove
 //! without touching the three AIRs -- then proved to [`Phase::Convert`]: the RISC-V proof, where
@@ -12,7 +13,7 @@
 
 use pico_vm::emulator::riscv::syscalls::SyscallCode;
 
-use super::fixture::{LOG_STACKED_HEIGHT, POSEIDON2_ELF};
+use super::fixture::{LOG_STACKED_HEIGHT, MEMORY_FUNCTIONS_ELF, POSEIDON2_ELF};
 use crate::{
     proof::{digest_words, Payload},
     Phase, Prover, Stdin,
@@ -105,5 +106,20 @@ fn an_ed25519_guest_proves() {
         ED25519_ELF,
         ed25519_stdin(),
         &[SyscallCode::ED_ADD, SyscallCode::ED_DECOMPRESS],
+    );
+}
+
+/// The memory-functions guest's proof run (`memory_functions` runs and checks it in full): the
+/// calls of `memcpy`, `memset` and `memmove` alone, at lengths that are all MEMCPY and MEMSET
+/// ecalls, every offset pair and both overlaps of `memmove` among them, which the `MemoryCopy`
+/// chip (air 55) proves in their chunks. The full run's reference loops fill its chunks, and a
+/// full chunk at this height takes more than a 16 GiB runner holds.
+#[test]
+fn the_memory_functions_guest_proves_its_copies() {
+    assert_proves(
+        "memory functions",
+        MEMORY_FUNCTIONS_ELF,
+        Stdin::from(&true),
+        &[SyscallCode::MEMCPY, SyscallCode::MEMSET],
     );
 }

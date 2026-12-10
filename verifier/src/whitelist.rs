@@ -14,9 +14,9 @@ use crate::{
     Kb, Sc,
 };
 
-/// Fixed Merkle depth: 2^15 = 32,768 whitelist slots. The whitelist holds 4,821 leaves (4,747
+/// Fixed Merkle depth: 2^15 = 32,768 whitelist slots. The whitelist holds 5,934 leaves (5,860
 /// riscv shapes, 50 combine node shapes, the 22 nodes of the global LogUp, the deferred node and
-/// the compress node), about a seventh of them. A new precompile kind sweeps a few hundred shapes
+/// the compress node), about a fifth of them. A new precompile kind sweeps a few hundred shapes
 /// (BLAKE2b's took 185).
 /// The depth is baked into the membership circuit, so changing it changes every combine VK and
 /// the root.

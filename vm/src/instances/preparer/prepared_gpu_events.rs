@@ -1,6 +1,9 @@
 use crate::{
     chips::{
-        chips::riscv_memory::event::FfiMemoryLocalEvent,
+        chips::riscv_memory::{
+            copy::event::{FfiMemoryCopyCall, FfiMemoryCopyRow},
+            event::FfiMemoryLocalEvent,
+        },
         gadgets::{
             curves::weierstrass::secp256r1::Secp256r1BaseField,
             field::{
@@ -39,6 +42,9 @@ pub struct PreparedGpuEvents {
     // `has_initial` / `global_slot`, see `FfiMemoryLocalEvent`)
     pub memory_local_events: Vec<FfiMemoryLocalEvent>,
     pub precompile_syscall_events: Vec<SyscallEvent>,
+    /// MemoryCopy's calls and rows, staged for its kernel (`FfiMemoryCopyCall::stage`).
+    pub memory_copy_calls: Vec<FfiMemoryCopyCall>,
+    pub memory_copy_rows: Vec<FfiMemoryCopyRow>,
 
     // FFI events - only for events that need Vec to fixed array conversion.
     //
@@ -87,6 +93,8 @@ impl PreparedGpuEvents {
 
             memory_local_events: Vec::with_capacity(counter.num_cpu_local_memory_access),
             precompile_syscall_events: Vec::with_capacity(counter.num_precompile_syscall_events),
+            memory_copy_calls: Vec::new(),
+            memory_copy_rows: Vec::new(),
             bn254_fp_add_events: Vec::with_capacity(
                 counter.get_precompile_event_num(SyscallCode::BN254_FP_ADD),
             ),
@@ -204,6 +212,12 @@ impl PreparedGpuEvents {
             record.get_local_mem_events(),
             &record.program.memory_image,
             &mut prepared_events.memory_local_events,
+        );
+
+        FfiMemoryCopyCall::stage(
+            &record.memory_copy_events,
+            &mut prepared_events.memory_copy_calls,
+            &mut prepared_events.memory_copy_rows,
         );
 
         prepared_events.precompile_syscall_events.extend(

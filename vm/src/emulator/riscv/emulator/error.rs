@@ -160,6 +160,11 @@ pub enum EmulationError {
     #[error("unimplemented syscall {0}")]
     UnsupportedSyscall(u32),
 
+    /// A MEMCPY or MEMSET ecall asked for no bytes or for more than one call moves
+    /// (`MEMORY_COPY_MAX_BYTES`); the SDK's `memcpy` / `memset` never do.
+    #[error("memcpy / memset ecall of {0} bytes")]
+    InvalidMemoryCopyLength(u64),
+
     /// The guest asked for an input element the host never supplied. A caller error, not a guest
     /// fault, so it has to reach the caller as a value rather than abort the process it is
     /// embedded in.

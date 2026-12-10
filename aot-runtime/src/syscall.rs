@@ -347,7 +347,8 @@ impl AotEmulatorCore {
         let Some(syscall_code) = SyscallCode::try_from_u32(syscall_id_u32) else {
             return Err(self.fail(EmulationError::UnsupportedSyscall(syscall_id_u32)));
         };
-        if syscall_code.should_send() != 0 {
+        // A syscall proven in the chunk sends nothing across chunks (`is_in_chunk`).
+        if syscall_code.should_send() != 0 && !syscall_code.is_in_chunk() {
             self.chunk_split_state.record_syscall_event();
             self.emit_syscall(syscall_code, arg1, arg2);
         }
@@ -356,6 +357,7 @@ impl AotEmulatorCore {
         if self.is_unconstrained_mode()
             && syscall_id_u32 != SyscallCode::EXIT_UNCONSTRAINED as u32
             && syscall_id_u32 != SyscallCode::WRITE as u32
+            && !syscall_code.is_in_chunk()
         {
             return Err(self.fail(EmulationError::InvalidSyscallUsage(u64::from(
                 syscall_code.syscall_id(),
@@ -367,6 +369,12 @@ impl AotEmulatorCore {
         let syscall_return = u64::from(syscall_id_u32);
 
         let next_pc = self.pc.wrapping_add(4);
+
+        // MEMCPY and MEMSET: their own accesses and event, in and out of recording alike.
+        if syscall_code.is_in_chunk() {
+            self.memory_copy(syscall_code == SyscallCode::MEMCPY, arg1, arg2)?;
+            return Ok((syscall_return, next_pc, extra_cycles, false));
+        }
 
         // A precompile's events are the interpreter's only if the interpreter's implementation
         // writes them; the arms below are the compute-only copies, for a core that writes nothing.

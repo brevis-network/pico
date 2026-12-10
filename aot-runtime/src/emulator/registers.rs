@@ -165,3 +165,42 @@ impl AotEmulatorCore {
         self.chunk_split_state.add_memory_rw_events(count);
     }
 }
+
+impl AotEmulatorCore {
+    /// The interpreter's `rr_in_chunk`: a read of `reg` at `position` of the ECALL's clk, for a
+    /// syscall proven in the chunk (`SyscallCode::is_in_chunk`). As [`Self::read_reg_at`], but it
+    /// fills none of the instruction's access slots, which are the Cpu row's: the read goes to the
+    /// syscall's chip, in the record this returns, and to the chunk's register window.
+    pub(crate) fn read_reg_in_chunk<const EMIT: bool>(
+        &mut self,
+        sink: LentSink<'_>,
+        reg: usize,
+        position: MemoryAccessPosition,
+    ) -> pico_vm::chips::chips::riscv_memory::event::MemoryReadRecord {
+        use pico_vm::chips::chips::riscv_memory::event::{MemoryReadRecord, MemoryRecord};
+        self.mark_reg_accessed(reg);
+        let prev = self.registers[reg];
+        let timestamp = self.clk.wrapping_add(position as u32);
+        self.set_reg_record(reg, prev.value, timestamp);
+        let value = if reg == 0 { 0 } else { prev.value };
+        let chunk = self.current_chunk;
+        if EMIT {
+            if let Some(sink) = sink {
+                sink.local_register_event(
+                    reg,
+                    MemoryRecord {
+                        value,
+                        chunk: prev.chunk,
+                        timestamp: prev.timestamp,
+                    },
+                    MemoryRecord {
+                        value,
+                        chunk,
+                        timestamp,
+                    },
+                );
+            }
+        }
+        MemoryReadRecord::new(value, chunk, timestamp, prev.chunk, prev.timestamp)
+    }
+}

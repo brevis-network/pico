@@ -10,8 +10,9 @@ use crate::{
             alu::event::AluEvent,
             byte::event::{ByteLookupEvent, ByteRecordBehavior},
             riscv_global::{columns::NUM_GLOBAL_COLS, event::GlobalInteractionEvent},
-            riscv_memory::event::{
-                MemoryInitializeFinalizeEvent, MemoryLocalEvent, MemoryRecordEnum,
+            riscv_memory::{
+                copy::event::MemoryCopyEvent,
+                event::{MemoryInitializeFinalizeEvent, MemoryLocalEvent, MemoryRecordEnum},
             },
         },
         gadgets::curves::{
@@ -699,6 +700,9 @@ pub struct EmulationRecord {
     pub precompile_events: PrecompileEvents,
     /// A trace of all the global interaction events.
     pub global_lookup_events: Vec<GlobalInteractionEvent>,
+    /// The chunk's MEMCPY and MEMSET calls, in the order it ran them: the `MemoryCopy` chip's
+    /// rows. A CPU chunk's own, like its memory windows; `defer` leaves them here.
+    pub memory_copy_events: Vec<MemoryCopyEvent>,
     /// The shape of the proof.
     pub shape: Option<RiscvPadShape>,
     /// Last record flag.
@@ -1565,6 +1569,13 @@ impl RecordBehavior for EmulationRecord {
          */
         stats.insert("Global Events".to_string(), self.global_lookup_events.len());
         stats.insert("Byte Lookups".to_string(), self.byte_lookups.len());
+        stats.insert(
+            "Memory Copy Rows".to_string(),
+            self.memory_copy_events
+                .iter()
+                .map(MemoryCopyEvent::rows)
+                .sum(),
+        );
 
         /*
         Syscall-related
@@ -1596,6 +1607,8 @@ impl RecordBehavior for EmulationRecord {
         }
         self.global_lookup_events
             .append(&mut extra.global_lookup_events);
+        self.memory_copy_events
+            .append(&mut extra.memory_copy_events);
         // The later history's rows move into this one's tables; its slot goes back as it drops.
         match (&mut self.history, extra.history.take()) {
             (Some(history), Some(mut later)) => history.append(&mut later),

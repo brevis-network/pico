@@ -66,10 +66,12 @@ pub fn code_range_message<E: Clone>(code_start: [E; 2], code_end: [E; 2]) -> Vec
 
 /// How many rows of `record` look the code's range up: one per store, aligned or not, and one per
 /// precompile event, whose chip checks the dwords it writes on the event's one row (the controller
-/// of SHA-256 and Keccak). The Program table answers all of them on its first row.
+/// of SHA-256 and Keccak), and one per MEMCPY / MEMSET call, on its `MemoryCopy` control row. The Program table answers all of them on its first row.
 #[must_use]
 pub fn code_range_lookups(record: &EmulationRecord) -> usize {
-    store_count(record) + record.precompile_events.all_events().count()
+    store_count(record)
+        + record.precompile_events.all_events().count()
+        + record.memory_copy_events.len()
 }
 
 /// The limbs of a 32-bit address.
