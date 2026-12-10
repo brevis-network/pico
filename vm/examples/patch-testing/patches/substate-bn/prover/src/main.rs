@@ -47,11 +47,9 @@ fn main() {
             BN254_FP2_MUL
         ],
         commits = commits,
-        // The five products that are 1 take the host's witness. With the final exponentiation in
-        // place of the witness, a product makes 2,953 more of these calls and commits the same
-        // byte: the run makes 103,835 with every witness taken, and 118,600 with none. The cap is
-        // halfway to one product without its witness. Count both again when the fork's counts
-        // move, or the cap goes slack.
-        at_most = [(BN254_FP2_MUL, 105_311)],
+        // With all five witnesses the guest makes 105,711 calls. Restoring the full final
+        // exponentiation in zkvm_bn254_pairing alone gives the same bytes in 108,659 calls.
+        // Cap halfway between the two and remeasure both paths when their counts change.
+        at_most = [(BN254_FP2_MUL, 107_185)],
     );
 }

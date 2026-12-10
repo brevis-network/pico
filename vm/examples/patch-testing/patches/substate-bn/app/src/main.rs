@@ -3,7 +3,7 @@ pico_sdk::entrypoint!(main);
 
 use pico_sdk::{
     io::commit_bytes,
-    zkvm_accelerators::{zkvm_bn254_g1_mul, ZKVM_EOK},
+    zkvm_accelerators::{zkvm_bn254_g1_mul, zkvm_bn254_pairing, Bn254PairingPair, ZKVM_EOK},
 };
 use substrate_bn::{
     pairing, pairing_batch, pairing_check, AffineG1, AffineG2, Fq, Fq2, Fr, Group, GroupError, Gt,
@@ -187,11 +187,31 @@ pub fn main() {
     // none. One byte for each: 1 for a product that is 1.
     {
         let (p, q) = (G1::one(), G2::one());
-        let cancel = [(p * five, q * seven), (-(p * seven), q * five)];
+        // Exercise the SDK entry point on the same nonempty product as the batch check above.
+        let pairs = [(p * five, q * seven), (-(p * seven), q * five)].map(|(g1, g2)| {
+            let g1 = AffineG1::from_jacobian(g1).unwrap();
+            let g2 = AffineG2::from_jacobian(g2).unwrap();
+            let mut pair = Bn254PairingPair {
+                g1: [0; 64],
+                g2: [0; 128],
+            };
+            g1.x().to_big_endian(&mut pair.g1[..32]).unwrap();
+            g1.y().to_big_endian(&mut pair.g1[32..]).unwrap();
+            // EIP-197 encodes each Fq2 coordinate with the imaginary coefficient first.
+            let (x, y) = (g2.x(), g2.y());
+            let coefficients = [x.imaginary(), x.real(), y.imaginary(), y.real()];
+            for (coefficient, bytes) in coefficients.iter().zip(pair.g2.chunks_exact_mut(32)) {
+                coefficient.to_big_endian(bytes).unwrap();
+            }
+            pair
+        });
 
         println!("cycle-tracker-start: bn254-pairing-check-witness");
-        let holds = pairing_check(&cancel);
+        let mut holds = false;
+        let status = unsafe { zkvm_bn254_pairing(pairs.as_ptr(), pairs.len(), &mut holds) };
         println!("cycle-tracker-end: bn254-pairing-check-witness");
+        assert_eq!(status, ZKVM_EOK);
+        assert!(holds);
         commit_bytes(&[u8::from(holds)]);
 
         // e(5P, 7Q) * e(7P, 5Q) = e(P, Q)^70 is not 1, and neither is e(P, Q): no witness.
