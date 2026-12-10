@@ -205,6 +205,16 @@ pub fn main() {
         // No pairs, and only pairs with the point at infinity: the empty product.
         commit_bytes(&[u8::from(pairing_check(&[]))]);
         commit_bytes(&[u8::from(pairing_check(&[(p, G2::zero())]))]);
+        // e(aP, bQ) * e(-abP, Q) = 1 for three (a, b) whose witnesses take i = 0, 1 and 2, so that
+        // the host's root of unity meets the fork's in each; the two above take i = 2. The fork's
+        // test `the_patch_testing_guests_products_take_every_i` holds these values.
+        for (a, b) in [("2", "3"), ("2", "5"), ("2", "2")] {
+            let (a, b) = (Fr::from_str(a).unwrap(), Fr::from_str(b).unwrap());
+            commit_bytes(&[u8::from(pairing_check(&[
+                (p * a, q * b),
+                (-(p * (a * b)), q),
+            ]))]);
+        }
     }
 
     // Inverses and square roots. The guest takes each from a hint and only checks it, and which

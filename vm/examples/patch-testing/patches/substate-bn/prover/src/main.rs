@@ -7,7 +7,8 @@ fn main() {
     //
     // Then one byte for each product `pairing_check` is asked about, 1 for a product that is 1:
     // two pairings that cancel, two products that are not 1, a product that is 1 around a pair
-    // with the point at infinity, and two empty products.
+    // with the point at infinity, two empty products, and three more pairings that cancel, whose
+    // witnesses take the three values of `i`.
     //
     // Then, big-endian: in Fq, the inverse of 3, the root 25^((q + 1) / 4) = -5 of 25, and two
     // zero bytes, as 3 and 5 are not squares; the inverse of 3 in Fr; and in Fq2, as `c0`, `c1`,
@@ -20,7 +21,7 @@ fn main() {
     let commits = common::hex(concat!(
         "1989717cd787a8aa374bb14212b72fa85e3b2667bc66f4f928b3e213b6f63e1d",
         "0bb5351414f358380b50fecf6731a6f908981d75a140cc01d6c157b425efed90",
-        "010000010101",
+        "010000010101010101",
         "2042def740cbc01bd03583cf0100e593ba56470b9af68708d2c05d6490535385",
         "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd42",
         "00",
@@ -46,5 +47,11 @@ fn main() {
             BN254_FP2_MUL
         ],
         commits = commits,
+        // The five products that are 1 take the host's witness. With the final exponentiation in
+        // place of the witness, a product makes 2,953 more of these calls and commits the same
+        // byte: the run makes 103,835 with every witness taken, and 118,600 with none. The cap is
+        // halfway to one product without its witness. Count both again when the fork's counts
+        // move, or the cap goes slack.
+        at_most = [(BN254_FP2_MUL, 105_311)],
     );
 }
