@@ -111,13 +111,12 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   commit that has it. (#197)
 - **Five `jumpdest_analysis` fixtures are no longer refused by the global LogUp bound.** The bound
   counts a chunk by the heights its whitelist shape gives the tables that send to the Global
-  table, not by their rows. Core rows 27 and 28 give `MemoryLocal` 2^18 or 2^19 rows and
-  `SyscallRiscv` 2^19, so a block of 1,352 chunks on row 27 reached the bound. Nearly every chunk
-  of these blocks needs one of the two rows for its other tables, and holds some 22,000
-  `MemoryLocal` rows and a handful of syscalls. The two rows now have lean copies, with
-  `MemoryLocal` at 2^16 and `SyscallRiscv` at 2^10, which a chunk takes when they hold it. All
-  thirteen fixtures prove at 150M and 200M gas, the five at 17% to 22% of the bound and 23% to
-  29%. The whitelist is rebuilt with the ten new shapes, so its root changes. (#200)
+  table, not by their rows. Previously, two core rows gave `MemoryLocal` 2^18 or 2^19 rows and
+  `SyscallRiscv` 2^19, so a block of 1,352 chunks on the first row reached the bound. Nearly every
+  chunk of these blocks needs one of the two rows for its other tables, and holds some 22,000
+  `MemoryLocal` rows and a handful of syscalls. Two new ladder entries precede those rows, with
+  `MemoryLocal` at 2^16 and `SyscallRiscv` at 2^10. All thirteen fixtures prove at 150M and 200M gas,
+  the five at 17% to 22% of the bound and 23% to 29%. The whitelist gains ten shapes and its root changes. (#200)
 
 ## Performance
 
