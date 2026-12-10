@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use bls12_381::{
     fp::Fp, fp2::Fp2, hash_to_curve::MapToCurve, multi_miller_loop, G1Affine, G1Projective,
-    G2Affine, G2Prepared, G2Projective, Gt, Scalar,
+    G2Affine, G2Prepared, G2Projective, Scalar,
 };
 
 use super::{
@@ -153,7 +153,9 @@ pub unsafe extern "C" fn zkvm_bls12_pairing(
         g2s.push(G2Prepared::from(g2));
     }
     let terms: Vec<_> = g1s.iter().zip(&g2s).collect();
-    verified.write(multi_miller_loop(&terms).final_exponentiation() == Gt::identity());
+    // Whether the product is 1 is all that is asked, and the crate answers that from a witness
+    // of the host's where there is one, without the final exponentiation.
+    verified.write(multi_miller_loop(&terms).final_exponentiation_is_identity());
     ZKVM_EOK
 }
 

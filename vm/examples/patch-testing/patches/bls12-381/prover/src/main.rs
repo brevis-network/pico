@@ -132,6 +132,13 @@ fn main() {
             BLS12381_FP2_MUL
         ],
         commits = commits,
+        // The nine products that are 1, through the crate, the SDK's pairing and its point
+        // evaluation, take the host's witness. With the final exponentiation in place of the
+        // witness, a product makes 3,962 more of these calls and the guest commits the same bytes:
+        // the run makes 220,184 with every witness taken, and 255,842 with none. The cap is
+        // halfway to one product without its witness. Count both again when the fork's counts
+        // move, or the cap goes slack.
+        at_most = [(BLS12381_FP2_MUL, 222_165)],
         // The guest's two inputs: an empty one, then eight bytes.
         (),
         [7u8; 8],
