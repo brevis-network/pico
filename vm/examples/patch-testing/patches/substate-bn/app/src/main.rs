@@ -3,10 +3,11 @@ pico_sdk::entrypoint!(main);
 
 use pico_sdk::{
     io::commit_bytes,
-    zkvm_accelerators::{zkvm_bn254_g1_mul, ZKVM_EOK},
+    zkvm_accelerators::{zkvm_bn254_g1_mul, zkvm_bn254_pairing, Bn254PairingPair, ZKVM_EOK},
 };
 use substrate_bn::{
-    pairing, pairing_batch, AffineG1, AffineG2, Fq, Fq2, Fr, Group, GroupError, Gt, G1, G2,
+    pairing, pairing_batch, pairing_check, AffineG1, AffineG2, Fq, Fq2, Fr, Group, GroupError, Gt,
+    G1, G2,
 };
 
 const ITERATIONS: usize = 6000;
@@ -179,6 +180,61 @@ pub fn main() {
         println!("cycle-tracker-end: bn254-pairing-check");
 
         assert_eq!(product, Gt::one());
+    }
+
+    // The same question without the value: `pairing_check` asks the host for a witness that the
+    // product is 1 and checks it, and computes the final exponentiation only when the host has
+    // none. One byte for each: 1 for a product that is 1.
+    {
+        let (p, q) = (G1::one(), G2::one());
+        // Exercise the SDK entry point on the same nonempty product as the batch check above.
+        let pairs = [(p * five, q * seven), (-(p * seven), q * five)].map(|(g1, g2)| {
+            let g1 = AffineG1::from_jacobian(g1).unwrap();
+            let g2 = AffineG2::from_jacobian(g2).unwrap();
+            let mut pair = Bn254PairingPair {
+                g1: [0; 64],
+                g2: [0; 128],
+            };
+            g1.x().to_big_endian(&mut pair.g1[..32]).unwrap();
+            g1.y().to_big_endian(&mut pair.g1[32..]).unwrap();
+            // EIP-197 encodes each Fq2 coordinate with the imaginary coefficient first.
+            let (x, y) = (g2.x(), g2.y());
+            let coefficients = [x.imaginary(), x.real(), y.imaginary(), y.real()];
+            for (coefficient, bytes) in coefficients.iter().zip(pair.g2.chunks_exact_mut(32)) {
+                coefficient.to_big_endian(bytes).unwrap();
+            }
+            pair
+        });
+
+        println!("cycle-tracker-start: bn254-pairing-check-witness");
+        let mut holds = false;
+        let status = unsafe { zkvm_bn254_pairing(pairs.as_ptr(), pairs.len(), &mut holds) };
+        println!("cycle-tracker-end: bn254-pairing-check-witness");
+        assert_eq!(status, ZKVM_EOK);
+        assert!(holds);
+        commit_bytes(&[u8::from(holds)]);
+
+        // e(5P, 7Q) * e(7P, 5Q) = e(P, Q)^70 is not 1, and neither is e(P, Q): no witness.
+        commit_bytes(&[u8::from(pairing_check(&[
+            (p * five, q * seven),
+            (p * seven, q * five),
+        ]))]);
+        commit_bytes(&[u8::from(pairing_check(&[(p, q)]))]);
+        // e(P, Q) * e(-P, Q) = 1, with a pair in between that the point at infinity leaves out.
+        commit_bytes(&[u8::from(pairing_check(&[(p, q), (G1::zero(), q), (-p, q)]))]);
+        // No pairs, and only pairs with the point at infinity: the empty product.
+        commit_bytes(&[u8::from(pairing_check(&[]))]);
+        commit_bytes(&[u8::from(pairing_check(&[(p, G2::zero())]))]);
+        // e(aP, bQ) * e(-abP, Q) = 1 for three (a, b) whose witnesses take i = 0, 1 and 2, so that
+        // the host's root of unity meets the fork's in each; the two above take i = 2. The fork's
+        // test `the_patch_testing_guests_products_take_every_i` holds these values.
+        for (a, b) in [("2", "3"), ("2", "5"), ("2", "2")] {
+            let (a, b) = (Fr::from_str(a).unwrap(), Fr::from_str(b).unwrap());
+            commit_bytes(&[u8::from(pairing_check(&[
+                (p * a, q * b),
+                (-(p * (a * b)), q),
+            ]))]);
+        }
     }
 
     // Inverses and square roots. The guest takes each from a hint and only checks it, and which

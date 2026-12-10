@@ -6,8 +6,9 @@
 //! `chips::precompiles::edwards::tests`; it appears here for the requests those tests leave out.
 
 use super::{
-    default_hook_map, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT, FD_BN254_FINAL_EXP, FD_EDDECOMPRESS,
-    FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
+    default_hook_map, FD_BLS12_381_FINAL_EXP, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT,
+    FD_BN254_FINAL_EXP, FD_EDDECOMPRESS, FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT,
+    FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -37,7 +38,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
 }
 
 #[test]
@@ -54,6 +55,7 @@ fn every_hook_gives_its_known_answers() {
         (FD_FP2_SQRT, fp2_sqrt_cases()),
         (FD_SECP256K1_GLV, secp256k1_glv_cases()),
         (FD_BN254_FINAL_EXP, bn254_final_exp_cases()),
+        (FD_BLS12_381_FINAL_EXP, bls12_381_final_exp_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -821,6 +823,242 @@ fn the_final_exponentiation_hook_gives_its_known_answers() {
             .collect();
         let answer = [vec![1, i], unhex(&c.concat())].concat();
         assert_eq!(hook(&request), vec![answer], "i = {i}");
+    }
+}
+
+/// The twelve coefficients of an element of BLS12-381's `Fq12`, 48 bytes each. An element of `Fq6`
+/// has the witness `1 + conj(1) = 2`, 1 among them, and `w` has itself. Elements without a witness
+/// are in the test below: none is short to write.
+fn bls12_381_final_exp_cases() -> Vec<Case> {
+    let q = Bls381BaseField::modulus();
+    let element = |coefficients: &[(usize, &BigUint)]| {
+        let mut bytes = vec![0; 576];
+        for (position, value) in coefficients {
+            bytes[48 * position..48 * (position + 1)].copy_from_slice(&be(value, 48));
+        }
+        bytes
+    };
+    let (one, two) = (BigUint::one(), BigUint::from(2u8));
+    let witness = |c: Vec<u8>| Some(vec![[vec![1], c].concat()]);
+    vec![
+        (element(&[(0, &one)]), witness(element(&[(0, &two)]))),
+        // w, the coefficient of s^1, which comes first in c1.
+        (element(&[(6, &one)]), witness(element(&[(6, &one)]))),
+        // Zero has no witness.
+        (element(&[]), Some(vec![vec![0]])),
+        // Not twelve coefficients, and a coefficient at the modulus.
+        (vec![0; 575], None),
+        (vec![0; 577], None),
+        (element(&[(0, &q)]), None),
+        (element(&[(0, &one), (11, &q)]), None),
+    ]
+}
+
+/// `Fq12` of BLS12-381 as six coefficients in `Fq2` of 1, s, ..., s^5 with s^6 = 1 + u: plain
+/// integers, apart from the hook's arithmetic. In the hook's layout the coefficients of s^0, s^2,
+/// s^4 come first, then those of s^1, s^3, s^5.
+struct PlainBls12_381Fq12 {
+    q: BigUint,
+}
+
+type PlainFq2 = (BigUint, BigUint);
+type PlainFq12 = [PlainFq2; 6];
+
+impl PlainBls12_381Fq12 {
+    const LAYOUT: [usize; 6] = [0, 2, 4, 1, 3, 5];
+
+    fn mul2(&self, a: &PlainFq2, b: &PlainFq2) -> PlainFq2 {
+        let q = &self.q;
+        (
+            (&a.0 * &b.0 + q * q - &a.1 * &b.1) % q,
+            (&a.0 * &b.1 + &a.1 * &b.0) % q,
+        )
+    }
+
+    fn mul(&self, a: &PlainFq12, b: &PlainFq12) -> PlainFq12 {
+        let q = &self.q;
+        let mut wide: Vec<PlainFq2> = (0..11).map(|_| Default::default()).collect();
+        for i in 0..6 {
+            for j in 0..6 {
+                let product = self.mul2(&a[i], &b[j]);
+                wide[i + j] = (
+                    (&wide[i + j].0 + product.0) % q,
+                    (&wide[i + j].1 + product.1) % q,
+                );
+            }
+        }
+        // s^6 = 1 + u: (a + bu)(1 + u) = (a - b) + (a + b)u.
+        for k in (6..11).rev() {
+            let (a, b) = wide[k].clone();
+            wide[k - 6] = (
+                (&wide[k - 6].0 + &a + q - &b) % q,
+                (&wide[k - 6].1 + &a + &b) % q,
+            );
+        }
+        core::array::from_fn(|i| wide[i].clone())
+    }
+
+    fn one() -> PlainFq12 {
+        core::array::from_fn(|i| (BigUint::from(u8::from(i == 0)), BigUint::zero()))
+    }
+
+    fn pow(&self, a: &PlainFq12, e: &BigUint) -> PlainFq12 {
+        let mut res = Self::one();
+        for i in (0..e.bits()).rev() {
+            res = self.mul(&res, &res);
+            if e.bit(i) {
+                res = self.mul(&res, a);
+            }
+        }
+        res
+    }
+
+    /// The conjugate over `Fq6`: `s` to `-s`.
+    fn conjugate(&self, a: &PlainFq12) -> PlainFq12 {
+        core::array::from_fn(|i| {
+            if i % 2 == 0 {
+                a[i].clone()
+            } else {
+                ((&self.q - &a[i].0) % &self.q, (&self.q - &a[i].1) % &self.q)
+            }
+        })
+    }
+
+    fn to_bytes(a: &PlainFq12) -> Vec<u8> {
+        Self::LAYOUT
+            .iter()
+            .flat_map(|&i| [be(&a[i].0, 48), be(&a[i].1, 48)].concat())
+            .collect()
+    }
+
+    fn from_bytes(bytes: &[u8]) -> PlainFq12 {
+        let mut a = Self::one();
+        for (k, &i) in Self::LAYOUT.iter().enumerate() {
+            a[i] = (
+                BigUint::from_bytes_be(&bytes[96 * k..96 * k + 48]),
+                BigUint::from_bytes_be(&bytes[96 * k + 48..96 * k + 96]),
+            );
+        }
+        a
+    }
+}
+
+/// The guest checks `c != 0` and that `c^lambda * conj(f)` is in `Fq6`, for `lambda = q - x`. The
+/// hook has to give it such a `c` whenever the final exponentiation of `f` is 1, which is the
+/// case of an `r`-th power, and say it has none otherwise.
+#[test]
+fn a_bls12_381_final_exponentiation_witness_passes_the_guests_check() {
+    let hook = default_hook_map()[&FD_BLS12_381_FINAL_EXP];
+    let fq12 = PlainBls12_381Fq12 {
+        q: Bls381BaseField::modulus(),
+    };
+    let q = &fq12.q;
+    let abs_x = BigUint::from(0xd201_0000_0001_0000u64);
+    let r = abs_x.pow(4) - abs_x.pow(2) + 1u8;
+    let lambda = q + &abs_x;
+    assert_eq!(&lambda % &r, BigUint::zero());
+
+    let mut seed = (BigUint::from(3u8), BigUint::from(5u8));
+    let mut element = || -> PlainFq12 {
+        core::array::from_fn(|_| {
+            seed = fq12.mul2(&seed, &seed);
+            seed.0 += 7u8;
+            (seed.0.clone() % q, seed.1.clone())
+        })
+    };
+    for _ in 0..4 {
+        let g = element();
+        // An r-th power: its final exponentiation is 1.
+        let f = fq12.pow(&g, &r);
+        let answer = hook(&PlainBls12_381Fq12::to_bytes(&f));
+        let [answer] = answer.as_slice() else {
+            panic!("one value, not {}", answer.len());
+        };
+        assert_eq!((answer.len(), answer[0]), (577, 1));
+        let c = PlainBls12_381Fq12::from_bytes(&answer[1..]);
+        assert_ne!(c, core::array::from_fn(|_| Default::default()));
+        let product = fq12.mul(&fq12.pow(&c, &lambda), &fq12.conjugate(&f));
+        for odd in [1, 3, 5] {
+            assert_eq!(product[odd], Default::default(), "the part in s^{odd}");
+        }
+
+        // The element it was a power of is not one itself.
+        assert_eq!(hook(&PlainBls12_381Fq12::to_bytes(&g)), vec![vec![0]]);
+    }
+}
+
+type Bls12_381FinalExpKnownAnswer = (&'static [(usize, u64)], [&'static str; 12]);
+
+/// What the host answers for two elements whose final exponentiation is 1, `g^r` for a `g` with a
+/// few small coefficients: `(g, c)`, `g` as the positions of its coefficients that are not 0 in the
+/// request's layout and their values, `c` as its twelve coefficients. The part of order 27 of the
+/// first `g^r` is not in `Fq6`'s share of the `lambda`-th powers, and that of the second is 1. The
+/// `bls12_381` fork's tests hold the same two and pass them through the guest's check, so a change
+/// on either side to the layout, to `lambda`, or to which `c` the host picks fails one of the two.
+/// Computed in plain integers, apart from both.
+const BLS12_381_FINAL_EXP_KNOWN_ANSWERS: [Bls12_381FinalExpKnownAnswer; 2] = [
+    (
+        &[(0, 3), (1, 1), (6, 5)],
+        [
+            "0a06d5afbd5bdcc6722dbd42bc299b0d699c559bafe34d6b679cdcb8638dfdb02d6c942ad8e8414eb0331d3882ccae76",
+            "0e82552f554d8fd734a8a0d96a85f6c832874f30233b4a37cd6efd4a71804103fdcb52362881b0c32102c8d4c402c643",
+            "0171b38c69860460486d8c30c9a77fbb3610fdef4e345cf71c3abae6772ebba6998042bdb478001ae8207d5eb70d9736",
+            "0ef144d304c13bba8ee951f59121d2864584cf2ac56c9ceb9db621ee5598a1ba055e0e171d835324124b224105345baf",
+            "0c3aaf99bcf81043f5fee344243c779dc5d76ad223327b05788685a660af6702b2d6d7ca38e367da5df94356859c4cbb",
+            "0842696b072b791089949d486f3e836488f1bab3369f1535e00eaa9920c6a80cc8efaa7da3f6f0a15658b5910657017a",
+            "012e71c580d16d87a4f5272c253f84be647fd3d8f95bffece1401859eedbef0330b17136ba8bf9a4eccc820caf9af6bb",
+            "054097f82ad427393f9ba0a442e7640219e9151df64359ae374357e62adc88a25084f974e34aa7b32254b3131ee66b16",
+            "0806bd1d817ce1f00a77cf8924a3d7ab09e7f831e95f11209b5b6b2e3d58ac328bdc72c9bd7f9a5da7458d4afb4a5091",
+            "1283a41c0810ab99bd86f71025cf459bc00939fa8f2820f0ff133dc3ff69d5df48359b80313bf71352f5e07585100ff9",
+            "08193e5d7c9784d51281b391abc0c7b713ccf401c270f6cced1036f9b3c91fa13c31f666cba1210e41a1d323be39d1af",
+            "0da65e38b9beea25e991402e0a4945d8448f6cf9c0bc7e46cbc6b16b1fc51b43e67e0288315a30cdb82f2483836fffb4",
+        ],
+    ),
+    (
+        &[(0, 1), (6, 1)],
+        [
+            "0802d34294903d5b7ea5d964cc9c2fa830db3e7a5c455bea71dfd00650830466930f6ddf5de1dc749d29627780e0144e",
+            "1427cba8cd1fb8459096c94bf8311ff282c923c4022e58915a6fa2d8de4dcf645001752100fa98957918bd5f4d85266b",
+            "076440743e37e30a42aacab2affcb52bdcc0a50512fbf14ccd4346b7e14a3ea52906e166db5c7d3cbf51875c70dc5b2f",
+            "083b08d29931585f01007e1325d5b08312bec7da059bdb89133f8ecb2e3c40b8c42fff12dab88a64019935fda0e03797",
+            "0ab78d10d22a2cb6a0ddbae2590be26f9b75982d0cdb0de4991d6e3fb48292fe7fcac67d18dba486569760ed8e5bd751",
+            "09130ca179762c719ed3fdb68e62495fb697120ab0c750eaa1e8bab217088fa5e1100ac1514460fcd471ab1fa3e5f275",
+            "04406c2f9c07f605be3e172770280fb2043c9dcd46519b6ff26a32f33cd20b8e44562ae955c2febc6bb7d8ace78a054d",
+            "190614bf79e16e5e18a3f6dae366f842f8d54900dd1087b916bcd89e40f7246711e68b8f42c34232b0d2ee84765ea8c6",
+            "09d42f8b9559fc992af0d9d110477748281ea0c4142264d6ce9cd57a3b02e208a0c3c2db51f89c855766648c7d75d864",
+            "131027bd081c25676b0d2e33b072935735dcde75dbf826ea9b71ea7a835b05384e7bc9e97db9f5d2ab4306b70370a093",
+            "141f2b25ebf4f35ccee0c3472a1b1d0060b6f750a2353e88633ecb9199b311fcd574cb5979201dc9cf030bb6926ffc45",
+            "0f272a13e208856599e8e7c66cb9a4e57a396479212fae9415fd716e37acbad59867e82de2abd986910c717a01c5d639",
+        ],
+    ),
+];
+
+#[test]
+fn the_bls12_381_final_exponentiation_hook_gives_its_known_answers() {
+    use ark_bls12_381::{Fq, Fq12, Fq2, Fq6, Fr};
+    use ark_ff::{BigInteger, Field, PrimeField};
+
+    let hook = default_hook_map()[&FD_BLS12_381_FINAL_EXP];
+    for (g, c) in BLS12_381_FINAL_EXP_KNOWN_ANSWERS {
+        let mut layout = vec![0; 576];
+        for &(position, value) in g {
+            layout[48 * position + 40..48 * (position + 1)].copy_from_slice(&value.to_be_bytes());
+        }
+        let fq = |k: usize| Fq::from_be_bytes_mod_order(&layout[48 * k..48 * (k + 1)]);
+        let fq2 = |k: usize| Fq2::new(fq(2 * k), fq(2 * k + 1));
+        let g = Fq12::new(
+            Fq6::new(fq2(0), fq2(1), fq2(2)),
+            Fq6::new(fq2(3), fq2(4), fq2(5)),
+        );
+        let f = g.pow(Fr::MODULUS);
+        let request: Vec<u8> = [f.c0, f.c1]
+            .into_iter()
+            .flat_map(|fq6| [fq6.c0, fq6.c1, fq6.c2])
+            .flat_map(|fq2| [fq2.c0, fq2.c1])
+            .flat_map(|fq| fq.into_bigint().to_bytes_be())
+            .collect();
+        let answer = [vec![1], unhex(&c.concat())].concat();
+        assert_eq!(hook(&request), vec![answer], "g = {g:?}");
     }
 }
 

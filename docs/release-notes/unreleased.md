@@ -59,6 +59,14 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   this fd needs a prover with it, as for the `Fp2` hooks above. The hook runs inside the write
   that asks it, for about 4 ms of host time on one core when there is a witness and 2 ms when
   there is none.
+- **A host hook for a witness of BLS12-381's final exponentiation**: fd 18
+  (`FD_BLS12_381_FINAL_EXP`). It answers an element `f` of `Fq12` with `c` such that
+  `c^lambda * conj(f)` lies in `Fq6`, for `lambda = q - x`, or with none; there is one exactly
+  when the final exponentiation of `f` is 1 (ePrint 2024/640 again, in the form gnark checks for
+  BLS12-381, where `c^lambda = f * s` for an `s` in `Fq6`). The guest checks the answer in proven
+  code. A guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above. The
+  hook runs inside the write that asks it, for about 2 ms of host time on one core, with a witness
+  or without.
 - **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
   `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
   On the snapshot pipeline, the default, each record is counted as the run hands it on and then
@@ -165,6 +173,19 @@ fixtures at 30M gas.
   `BigUint`. On the input of the 30M `bn128_mul` fixture a call takes 5,628 cycles where it took
   51,986, and makes 321 curve precompile calls where it made 394. `AffineG1 * Fr` with a zero
   scalar gives the point at infinity, where it panicked. (#194)
+- **A BN254 pairing check that holds skips the final exponentiation.** `zkvm_bn254_pairing` asks
+  the `substrate-bn` that `pico-sdk` pins only whether the product of the pairings is 1. In the
+  zkVM, `pairing_check` checks a witness from fd 17 (Added, above) in place of the final
+  exponentiation, and computes the final exponentiation as before when the product is not 1.
+  `ec_pairing_2_pair`, whose 264 checks all hold, retires 21.9% fewer instructions and proves 16%
+  faster on four GPUs and 22% faster on one. (#169)
+- **A BLS12-381 pairing check that holds skips the final exponentiation.** `zkvm_bls12_pairing`
+  and `zkvm_kzg_point_eval` ask the `bls12_381` that `pico-sdk` pins only whether the product of
+  the pairings is 1. In the zkVM, `final_exponentiation_is_identity` checks a witness from fd 18
+  (Added, above) in place of the final exponentiation, and computes the final exponentiation as
+  before when the product is not 1. The 30M `point_evaluation_uncachable` fixture, whose checks
+  all hold, retires 26.9% fewer instructions and proves 32% faster on four GPUs and 34% faster on
+  one; `bls12_pairing_num_pairs_6`, whose check does not hold, does not move. (#169)
 - **Fewer field precompile calls for BLS12-381.** `pico-sdk` and `kzg-rs` pin a `bls12_381`
   whose field elements, inside the zkVM, hold their canonical value instead of their Montgomery
   form: a product is one `BLS12381_FP_MUL` or `BLS12381_FP2_MUL` where it was two or three, `Fp2`
