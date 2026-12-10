@@ -8,4 +8,4 @@ categories = { workspace = true }
 
 [dependencies]
 pico-sdk = { workspace = true }
-substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "ff1435ce3ab53dcc63bd3136d76275cf86c9af81" } # wip/169-pairing-check-witness
+substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "a69cd991f92483f265e7f59f12ea13695bb8d08f" } # pico-v3.2.1
