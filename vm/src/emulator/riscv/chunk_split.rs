@@ -1,10 +1,11 @@
 use super::memory::VALUES_SIZE;
 use crate::{
+    chips::chips::riscv_memory::copy::event::MAX_ROWS_PER_CALL,
     compiler::riscv::opcode::Opcode,
     emulator::opts::EmulatorOpts,
     mle::machine::shape::{
-        unaligned_log_height, MLE_CORE_LADDER, MLE_GLOBAL_LOG_HEIGHT,
-        MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT,
+        memory_copy_log_height, unaligned_log_height, MLE_CORE_LADDER, MLE_GLOBAL_LOG_HEIGHT,
+        MLE_MEMORY_COPY_MAX_LOG_HEIGHT, MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT,
     },
     primitives::consts::{CHUNK_CLK_START, DIGEST_SIZE, LOCAL_MEMORY_DATAPAR},
 };
@@ -33,6 +34,10 @@ pub struct ChunkSplitConfig {
     /// shape has. A hard limit of the circuit, unlike the event arm, so
     /// neither `CHUNK_EVENT_LIMITS_OFF` nor a commit tail in flight lifts it.
     pub misaligned_threshold: usize,
+    /// The `MemoryCopy` rows a chunk may hold: the most a core shape has. A hard limit like the one
+    /// above. A MEMCPY / MEMSET call adds at most `MAX_ROWS_PER_CALL`, so the chunk closes while
+    /// one more call still fits.
+    pub memory_copy_threshold: usize,
     /// The cross-chunk events a chunk may hold: the rows of its `Global` table, which has one
     /// fixed height. A hard limit of the circuit like the one above, and lifted by nothing.
     pub global_event_cap: usize,
@@ -107,6 +112,7 @@ impl ChunkSplitConfig {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         }
@@ -182,6 +188,7 @@ impl ChunkSplitConfig {
             commit_tail_overrun,
             leaf_cap: leaf_cap(),
             misaligned_threshold: 1 << MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT,
+            memory_copy_threshold: 1 << MLE_MEMORY_COPY_MAX_LOG_HEIGHT,
             global_event_cap: 1 << MLE_GLOBAL_LOG_HEIGHT,
             ladder_fit: false,
         };
@@ -272,12 +279,14 @@ pub fn maybe_debug_split_snapshot(
     let ladder_hit =
         !hold && cfg.ladder_fit && ladder_room.is_none_or(|room| room < LEAF_STEP_GROWTH);
     let misaligned_hit = at_misaligned_cap(state, cfg);
+    let memory_copy_hit = at_memory_copy_cap(state, cfg);
     let reasons: Vec<&str> = [
         (clk_hit, "clk"),
         (events_hit, "events"),
         (leaf_hit, "leaf"),
         (ladder_hit, "ladder"),
         (misaligned_hit, "misaligned"),
+        (memory_copy_hit, "memory-copy"),
     ]
     .into_iter()
     .filter_map(|(hit, name)| hit.then_some(name))
@@ -347,6 +356,8 @@ pub const LEAF_SYSCALL_INTERACTIONS: u64 = 4;
 pub const LEAF_GLOBAL_INTERACTIONS: u64 = 6;
 /// Interactions per row of `MemoryUnaligned`.
 pub const LEAF_MEMORY_UNALIGNED_INTERACTIONS: u64 = 28;
+/// Interactions per row of `MemoryCopy`.
+pub const LEAF_MEMORY_COPY_INTERACTIONS: u64 = 26;
 /// The tables charged as a constant: the preprocessed Program (two interactions, the fetch and
 /// the code range a store checks, one row an instruction, up to 2^21 rows) and Byte (ten
 /// interactions, 2^17 rows), and `Global` at the height its table has in every chunk at the
@@ -431,6 +442,17 @@ fn unaligned_rows(misaligned: u64) -> u64 {
     1 << unaligned_log_height(usize::try_from(misaligned).unwrap_or(usize::MAX))
 }
 
+/// `MemoryCopy`'s rows for `rows` of MEMCPY / MEMSET calls: none in a chunk without one, else
+/// the height of `MLE_MEMORY_COPY_LOG_HEIGHTS` that holds them (the largest past it).
+#[inline]
+fn memory_copy_rows(rows: u64) -> u64 {
+    if rows == 0 {
+        return 0;
+    }
+    let rows = usize::try_from(rows).unwrap_or(usize::MAX);
+    1 << memory_copy_log_height(rows).unwrap_or(MLE_MEMORY_COPY_MAX_LOG_HEIGHT)
+}
+
 // ============================================================================
 // Ladder fit
 // ============================================================================
@@ -450,9 +472,12 @@ fn unaligned_rows(misaligned: u64) -> u64 {
 //
 // The fit reads the chips whose height differs from one row to another. Byte and Program have
 // one height in every row; Global has one in every core shape and a cap of its own
-// (`at_global_cap`). MemoryUnaligned has a cap of its own too (`at_misaligned_cap`), the most any
-// row holds, and a row's entry is the most that row holds: the fit reads it, so a chunk of many
-// misaligned accesses leaves a row whose entry is lower.
+// (`at_global_cap`). MemoryUnaligned and MemoryCopy have caps of their own too
+// (`at_misaligned_cap`, `at_memory_copy_cap`), the most any row holds, and a row's entry is the
+// most that row holds: the fit reads them, so a chunk of many misaligned accesses or copied dwords
+// leaves a row whose entry is lower. One MEMCPY / MEMSET call adds up to `MAX_ROWS_PER_CALL`
+// MemoryCopy rows in one step, past `LEAF_STEP_GROWTH`, so a chunk that has some is counted with
+// the difference on top.
 //
 // The rows are counted never under what the traces of an unsplit replay hold, so a chunk the
 // fit lets grow selects a ladder row. MemoryReadWrite is counted over: it also takes the
@@ -470,7 +495,8 @@ const FIT_MEMORY_RW: usize = LEAF_INSN_CHIPS;
 const FIT_MEMORY_LOCAL: usize = LEAF_INSN_CHIPS + 1;
 const FIT_SYSCALL: usize = LEAF_INSN_CHIPS + 2;
 const FIT_MEMORY_UNALIGNED: usize = LEAF_INSN_CHIPS + 3;
-const FIT_CHIPS: usize = LEAF_INSN_CHIPS + 4;
+const FIT_MEMORY_COPY: usize = LEAF_INSN_CHIPS + 4;
+const FIT_CHIPS: usize = LEAF_INSN_CHIPS + 5;
 
 /// The ladder's name for each of them, in index order: the `LEAF_*` chips, then the `FIT_*`
 /// ones; [`ChunkSplitState::fit_rows`] counts them. They are the chips whose height differs
@@ -492,6 +518,7 @@ const FIT_CHIP_NAMES: [&str; FIT_CHIPS] = [
     "MemoryLocal",
     "SyscallRiscv",
     "MemoryUnaligned",
+    "MemoryCopy",
 ];
 
 /// The rows each row of [`MLE_CORE_LADDER`] admits of each chip, built once.
@@ -760,6 +787,13 @@ pub struct ChunkSplitState {
     /// Misaligned loads and stores run in this chunk outside unconstrained mode: the rows its
     /// `MemoryUnaligned` trace takes. Counted by both emulators' `misaligned`.
     pub num_misaligned: usize,
+    /// `MemoryCopy` rows in this chunk: a control row and a row per destination dword for each
+    /// MEMCPY / MEMSET call run outside unconstrained mode.
+    pub num_memory_copy_rows: usize,
+    /// Set while a MEMCPY / MEMSET call makes its accesses. The `MemoryCopy` chip proves them in
+    /// the chunk, against the chunk's own memory windows, so they count as the CPU's accesses do:
+    /// no window closes into a precompile record.
+    pub in_chunk_syscall: bool,
 }
 
 /// Whether the chunk may be at a split point, a cheap test that skips `should_split` far from
@@ -773,6 +807,7 @@ pub fn should_check_fast(clk: u32, state: &ChunkSplitState, cfg: &ChunkSplitConf
         || ((cfg.leaf_cap != 0 || cfg.ladder_fit)
             && state.leaf_growth.get() + LEAF_STEP_GROWTH > state.leaf_allowance.get())
         || at_misaligned_cap(state, cfg)
+        || at_memory_copy_cap(state, cfg)
         || at_global_cap(state, cfg, false)
 }
 
@@ -784,6 +819,12 @@ fn over_event_limit(state: &ChunkSplitState, cfg: &ChunkSplitConfig) -> bool {
         && state.num_global_lookup_base >= cfg.global_lookup_base_threshold)
         || (state.num_memory_read_write_events >= cfg.memory_rw_threshold
             && state.num_global_lookup_base > cfg.global_lookup_base_threshold)
+}
+
+/// The chunk's `MemoryCopy` trace could not take one more call.
+#[inline(always)]
+fn at_memory_copy_cap(state: &ChunkSplitState, cfg: &ChunkSplitConfig) -> bool {
+    state.num_memory_copy_rows.saturating_add(MAX_ROWS_PER_CALL) > cfg.memory_copy_threshold
 }
 
 /// The chunk holds as many misaligned accesses as its `MemoryUnaligned` trace has rows.
@@ -867,7 +908,7 @@ pub fn should_split(
     let is_max_chunk_size = clk >= clk_cut_line(max_syscall_cycles, hold, cfg);
     // The chunk's misaligned accesses fill its `MemoryUnaligned` trace: no hold lifts that. Each
     // instruction makes at most one, so a chunk closed here holds exactly the cap.
-    let misaligned_full = at_misaligned_cap(state, cfg);
+    let misaligned_full = at_misaligned_cap(state, cfg) || at_memory_copy_cap(state, cfg);
     // The chunk's cross-chunk events fill its `Global` table: no event-limit switch lifts that,
     // and a hold only spends the room kept for a commit tail.
     let global_full = at_global_cap(state, cfg, hold);
@@ -1004,7 +1045,7 @@ impl ChunkSplitState {
             self.num_global_lookup_base += 1;
             self.grow_leaves(2);
         }
-        if !self.in_syscall() {
+        if !self.in_syscall() || self.in_chunk_syscall {
             self.cpu_windows.insert_dword_index(dword_index);
         } else if self.cpu_windows.remove_dword_index(dword_index) {
             self.reopened_windows += 1;
@@ -1058,6 +1099,14 @@ impl ChunkSplitState {
 
     /// Adds `rows` rows to the per-instruction chip `chip`: a straight-line block's count,
     /// tallied when it was compiled.
+    /// A MEMCPY / MEMSET call's `MemoryCopy` rows: its control row and a row per destination
+    /// dword.
+    #[inline(always)]
+    pub fn add_memory_copy_rows(&mut self, rows: usize) {
+        self.num_memory_copy_rows += rows;
+        self.grow_leaves(rows as u64);
+    }
+
     #[inline(always)]
     pub fn add_leaf_rows(&mut self, chip: usize, rows: u32) {
         self.leaf_rows[chip] += rows;
@@ -1097,6 +1146,10 @@ impl ChunkSplitState {
         leaves += LEAF_SYSCALL_INTERACTIONS * lifted_rows(self.num_syscall_events as u64 + growth);
         leaves += LEAF_MEMORY_UNALIGNED_INTERACTIONS
             * unaligned_rows(self.num_misaligned as u64 + growth);
+        if self.num_memory_copy_rows > 0 {
+            leaves += LEAF_MEMORY_COPY_INTERACTIONS
+                * memory_copy_rows(self.num_memory_copy_rows as u64 + growth);
+        }
         leaves
     }
 
@@ -1202,6 +1255,11 @@ impl ChunkSplitState {
         rows[FIT_MEMORY_LOCAL] = local.div_ceil(LOCAL_MEMORY_DATAPAR as u64);
         rows[FIT_SYSCALL] = self.num_syscall_events as u64;
         rows[FIT_MEMORY_UNALIGNED] = self.num_misaligned as u64;
+        // A call adds its rows in one step: room for a whole one, not just `LEAF_STEP_GROWTH`.
+        rows[FIT_MEMORY_COPY] = match self.num_memory_copy_rows as u64 {
+            0 => 0,
+            copy => copy + MAX_ROWS_PER_CALL as u64 - LEAF_STEP_GROWTH,
+        };
         rows
     }
 
@@ -1283,6 +1341,8 @@ impl ChunkSplitState {
         self.commit_in_flight = false;
         self.commits = 0;
         self.num_misaligned = 0;
+        self.num_memory_copy_rows = 0;
+        self.in_chunk_syscall = false;
         self.memory_access_addrs.clear();
         self.cpu_windows.clear();
         self.leaf_rows = [0; LEAF_INSN_CHIPS];
@@ -1299,9 +1359,9 @@ mod tests {
         CHUNK_CLK_START, FIT_CHIPS, FIT_CHIP_NAMES, FIT_MEMORY_LOCAL, FIT_MEMORY_RW, FIT_SYSCALL,
         GLOBAL_STEP_EVENTS, GLOBAL_TAIL_EVENTS, LEAF_ADD, LEAF_ADDW, LEAF_BITWISE, LEAF_CPU,
         LEAF_DIVREM, LEAF_ECALL, LEAF_GLOBAL_INTERACTIONS, LEAF_INSN_CHIPS, LEAF_INSN_INTERACTIONS,
-        LEAF_LT, LEAF_MEMORY_LOCAL_INTERACTIONS, LEAF_MEMORY_RW_INTERACTIONS,
-        LEAF_MEMORY_UNALIGNED_INTERACTIONS, LEAF_MUL, LEAF_SLL, LEAF_SR, LEAF_STEP_GROWTH,
-        LEAF_SUB, LEAF_SUBW, LEAF_SYSCALL_INTERACTIONS,
+        LEAF_LT, LEAF_MEMORY_COPY_INTERACTIONS, LEAF_MEMORY_LOCAL_INTERACTIONS,
+        LEAF_MEMORY_RW_INTERACTIONS, LEAF_MEMORY_UNALIGNED_INTERACTIONS, LEAF_MUL, LEAF_SLL,
+        LEAF_SR, LEAF_STEP_GROWTH, LEAF_SUB, LEAF_SUBW, LEAF_SYSCALL_INTERACTIONS,
     };
     use crate::{
         chips::chips::riscv_memory::event::MemoryAccessPosition,
@@ -1445,6 +1505,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         };
@@ -1478,6 +1539,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         };
@@ -1504,6 +1566,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         };
@@ -1530,6 +1593,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         };
@@ -1602,6 +1666,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         }
@@ -1816,7 +1881,7 @@ mod tests {
             air::symbolic::get_symbolic_builder_with_public_values, keygen::types::TraceWidth,
         };
 
-        let expected: [(&str, u64); LEAF_INSN_CHIPS + 5] = [
+        let expected: [(&str, u64); LEAF_INSN_CHIPS + 6] = [
             ("Cpu", LEAF_INSN_INTERACTIONS[LEAF_CPU]),
             ("Add", LEAF_INSN_INTERACTIONS[LEAF_ADD]),
             ("Sub", LEAF_INSN_INTERACTIONS[LEAF_SUB]),
@@ -1834,6 +1899,7 @@ mod tests {
             ("Global", LEAF_GLOBAL_INTERACTIONS),
             ("SyscallRiscv", LEAF_SYSCALL_INTERACTIONS),
             ("MemoryUnaligned", LEAF_MEMORY_UNALIGNED_INTERACTIONS),
+            ("MemoryCopy", LEAF_MEMORY_COPY_INTERACTIONS),
         ];
         let chips = RiscvChipType::<KoalaBear>::all_chips();
         for (name, interactions) in expected {
@@ -1880,6 +1946,7 @@ mod tests {
             global_lookup_base_threshold: 1 << 18,
             event_fast_threshold: 1 << 19,
             misaligned_threshold: cap,
+            memory_copy_threshold: usize::MAX,
             ..reserve_cfg(0)
         }
     }
@@ -1905,6 +1972,7 @@ mod tests {
     fn a_commit_tail_in_flight_does_not_hold_the_misaligned_cap() {
         let cfg = ChunkSplitConfig {
             misaligned_threshold: 3,
+            memory_copy_threshold: usize::MAX,
             ..reserve_cfg(32)
         };
         let mut state = ChunkSplitState {
@@ -2031,6 +2099,7 @@ mod tests {
             commit_tail_overrun: 0,
             leaf_cap: 0,
             misaligned_threshold: usize::MAX,
+            memory_copy_threshold: usize::MAX,
             global_event_cap: usize::MAX,
             ladder_fit: false,
         };

@@ -9,8 +9,8 @@ use crate::{
     cuda_adaptor::get_global_stream_pool,
     emulator::{record::RecordBehavior, riscv::record::EmulationRecord},
     instances::preparer::{
-        gpu_allocate_and_copy_global_events, gpu_allocate_byte_trace, gpu_finalize_byte_trace,
-        PreallocatedGpuMemory, PreparedGpuEvents,
+        gpu_add_host_byte_lookups, gpu_allocate_and_copy_global_events, gpu_allocate_byte_trace,
+        gpu_finalize_byte_trace, PreallocatedGpuMemory, PreparedGpuEvents,
     },
     machine::chip::{ChipBehavior, GpuChipBehavior, MetaChip},
     mle::spans::device,
@@ -60,9 +60,27 @@ where
         record: &C::Record,
         prepared_gpu_events: &PreparedGpuEvents,
     ) -> Vec<(String, TraceData<'a, SC::Val>)> {
+        std::thread::scope(|scope| {
+            self.generate_traces(scope, device_id, chips, record, prepared_gpu_events)
+        })
+    }
+
+    /// [`Self::gpu_generate_extra_record_and_main`], with `scope` for the host-traced chips'
+    /// threads.
+    fn generate_traces<'a, 'scope>(
+        &self,
+        scope: &'scope std::thread::Scope<'scope, '_>,
+        device_id: usize,
+        chips: &'a [MetaChip<SC::Val, C>],
+        record: &'scope C::Record,
+        prepared_gpu_events: &PreparedGpuEvents,
+    ) -> Vec<(String, TraceData<'a, SC::Val>)>
+    where
+        'a: 'scope,
+    {
         // Processing order: Batch 1, Divrem, Add, Sub, Addw, Subw, Lt, Mul, Batch 2, Global, Batch 3,
         // Precompiles, Ecall, Host-tracegen precompiles, MemoryUnaligned, KeccakTables, the G2
-        // precompiles, Byte.
+        // precompiles, the BLAKE2b chips, MemoryCopy, Byte.
         // The RISC-V chips read the chunk's execution history, whose upload is enqueued before
         // Batch 1 and not waited for: each chip that reads it makes its own streams wait on the
         // copies it reads (`HistoryReader`), so the CPU chip's slice kernels start as their slices
@@ -121,6 +139,40 @@ where
 
         // The BLAKE2b rounds precompile's control and round chips: host tracegen, appended last.
         const BLAKE2B_CHIP_INDICES: RangeInclusive<usize> = 53..=54;
+        // MemoryCopy: its kernel adds its byte lookups to the device table itself; appended last.
+        const MEMORY_COPY_CHIP_INDEX: usize = 55;
+
+        // A pad shape lists every chip the proof must carry, events or not: a chip it names is
+        // generated (as pure padding when it has no events). Without a shape, or for a chip the
+        // shape leaves out, the event count decides as before.
+        let runs = |idx: usize| {
+            let chip = &chips[idx];
+            prepared_gpu_events
+                .shape
+                .as_ref()
+                .is_some_and(|shape| shape.inner.contains_key(&chip.name()))
+                || chip.is_active_for_extra_record(prepared_gpu_events)
+        };
+
+        // MemoryUnaligned is traced on the host from the record alone (`GpuChipBehavior::host_trace`).
+        // It starts here, on a thread of its own, so its rows are made while the device chips run
+        // instead of after them; it is picked up in its place in the order below, where its byte
+        // lookups go to the device table as they did.
+        let mut ahead: Vec<_> = [MEMORY_UNALIGNED_CHIP_INDEX]
+            .into_iter()
+            .filter(|&idx| runs(idx))
+            .map(|idx| {
+                let chip = &chips[idx];
+                let handle = std::thread::Builder::new()
+                    .name(format!("host-trace-{idx}"))
+                    .spawn_scoped(scope, move || {
+                        let begin = Instant::now();
+                        (chip.host_trace(record), begin.elapsed())
+                    })
+                    .expect("spawning a host trace thread");
+                (idx, handle)
+            })
+            .collect();
 
         let durations = DashMap::new();
         let mut chip_names_traces = Vec::new();
@@ -201,29 +253,50 @@ where
 
         let mut run_chip = |idx: usize, mem: &mut PreallocatedGpuMemory| {
             let chip = &chips[idx];
-            // A pad shape lists every chip the proof must carry, events or not: a chip it
-            // names is generated (as pure padding when it has no events). Without a shape,
-            // or for a chip the shape leaves out, the event count decides as before.
-            let listed = prepared_gpu_events
-                .shape
-                .as_ref()
-                .is_some_and(|shape| shape.inner.contains_key(&chip.name()));
-            let active = chip.is_active_for_extra_record(prepared_gpu_events);
-            if !(listed || active) {
+            if !runs(idx) {
                 return;
             }
             let begin = Instant::now();
             device::set_chip(|| chip.name());
-            // A listed chip with no events takes the kernel like any other: the launchers pad
-            // a zero-event trace on the device (DivRem / ShiftLeft / ShiftRight write their
-            // non-zero padding row, the rest are zero-filled) and the wrappers tolerate an
-            // absent event buffer.
-            let trace = chip.gpu_generate_extra_record_and_main(
-                device_id,
-                record,
-                prepared_gpu_events,
-                mem,
-            );
+            let trace = match ahead.iter().position(|(i, _)| *i == idx) {
+                // Started on the host above: wait for it, then add its byte lookups here, in the
+                // chip's place, as `gpu_generate_extra_record_and_main` would have.
+                Some(at) => {
+                    let (_, handle) = ahead.swap_remove(at);
+                    let (made, took) = handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    let (trace, lookups) = made.unwrap_or_else(|| {
+                        panic!(
+                            "{} was started on the host but made no host trace",
+                            chip.name()
+                        )
+                    });
+                    gpu_add_host_byte_lookups(lookups, mem).unwrap_or_else(|e| {
+                        panic!(
+                            "{}: adding the byte lookups to the device table failed: {e}",
+                            chip.name()
+                        )
+                    });
+                    debug!(
+                        "chunk {:<2} chip {:<17} | host trace made in {took:?}, waited {:?}",
+                        prepared_gpu_events.chunk_index,
+                        chip.name(),
+                        begin.elapsed()
+                    );
+                    TraceData::Cpu(trace)
+                }
+                // A listed chip with no events takes the kernel like any other: the launchers
+                // pad a zero-event trace on the device (DivRem / ShiftLeft / ShiftRight write
+                // their non-zero padding row, the rest are zero-filled) and the wrappers tolerate
+                // an absent event buffer.
+                None => chip.gpu_generate_extra_record_and_main(
+                    device_id,
+                    record,
+                    prepared_gpu_events,
+                    mem,
+                ),
+            };
             device::clear_chip();
             durations.insert(chip.name(), begin.elapsed());
             chip_names_traces.push((chip.name(), trace));
@@ -287,13 +360,15 @@ where
         run_chip(ECALL_CHIP_INDEX, &mut preallocated_gpu_memory);
         snap_after!(ECALL_CHIP_INDEX);
 
-        // Host-tracegen precompile chips. Their byte-table update is a read-modify-write through
-        // the host (`gpu_add_host_byte_lookups`), which is sound only because the chips run one
-        // at a time and each one synchronizes its streams before returning -- keep it that way.
+        // Host-tracegen precompile chips, then MemoryCopy, whose kernel adds its byte lookups
+        // itself. The host chips' byte-table update is a read-modify-write through the host
+        // (`gpu_add_host_byte_lookups`), which is sound only because the chips run one at a time
+        // and each one synchronizes its streams before returning -- keep it that way.
         for chip_index in HOST_TRACEGEN_PRECOMPILE_INDICES
             .chain([MEMORY_UNALIGNED_CHIP_INDEX, KECCAK_TABLES_CHIP_INDEX])
             .chain(G2_CHIP_INDICES)
             .chain(BLAKE2B_CHIP_INDICES)
+            .chain([MEMORY_COPY_CHIP_INDEX])
         {
             run_chip(chip_index, &mut preallocated_gpu_memory);
             snap_after!(chip_index);

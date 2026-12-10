@@ -141,8 +141,8 @@ one line (target
 fields, `vk_pre_hash` and `bits`, for example:
 
 ```text
-INFO keygen soundness machine="riscv" backend="cpu" num_airs=55 max_constraints_per_air=4292
-  max_interactions_per_air=4966 num_trace_columns=46331 log_stacked_height=23 vk_pre_hash=[...]
+INFO keygen soundness machine="riscv" backend="cpu" num_airs=56 max_constraints_per_air=4292
+  max_interactions_per_air=4966 num_trace_columns=37783 log_stacked_height=23 vk_pre_hash=[...]
   bits=128.32
 ```
 
@@ -222,11 +222,11 @@ by hand. These records are for EF's soundcalc to score Pico's soundness and proo
 
 ## 3. Results
 
-Measured shapes: riscv 55 AIRs, per-AIR maxima of 4292 constraints and 4966 interactions, 46331
-columns; a group machine one AIR per table (1 to 15), each without constraints and with one
-interaction, 11 columns a table; convert, the global LogUp's nodes, combine, deferred, compress and
-embed share 21 recursion AIRs, per-AIR maxima of
-170 constraints and 34 interactions, 1409 columns, compress and embed at their own stacked height
+The riscv key has 56 AIRs and 37,783 columns. Its per-AIR maxima are 4,292 constraints and
+4,966 interactions. A group machine has one AIR per table (1 to 15), with zero constraints, one
+interaction and 11 columns per table. Convert, the global LogUp's nodes, combine, deferred,
+compress and embed share 21 recursion AIRs and 1,409 columns, with per-AIR maxima of
+170 constraints and 34 interactions. Compress and embed use their own stacked height
 (over `KoalaBear^4`
 the recursion AIRs had 148 constraints and 1277 columns: the chips that store extension values grew
 by the fifth coefficient). Every key of a machine reports the same shape, with the whitelist on or
@@ -237,14 +237,14 @@ chip set measures the same numbers; these come from the manifest, keygen'd from 
 are at the default height 23; at every height the preset admits, 11 to 23, the measured riscv shape
 scores 128.32. The recursion, compress and embed rows are the manifest's dev-set keys (whitelist
 off, natural shapes); the whitelist-set keys, keygen'd at the tier tables' pad shapes, have the
-same AIR set and preset and score the same. The shipped whitelist artifact
-(`vm/src/mle/shape_vk_bins/mle_vk_map_kb.bin`) is built on `KoalaBear^5`; the manifest's
-`apex.vk_root` is its root, and the Groth16 test keys are set up over the same root, which
-`onchain_test_keys.vk_root` records.
+same AIR set and preset and score the same. The manifest records the root of the shipped
+`KoalaBear^5` whitelist (`vm/src/mle/shape_vk_bins/mle_vk_map_kb.bin`) in `apex.vk_root`.
+`onchain_test_keys.vk_root` records the root pinned by the Groth16 fixture in
+`contracts/test/dev/manifest.json`.
 
 | Machine / preset | LogUp | GKR sumcheck | GKR batching | ZeroCheck | Constraint batching | Stacked reduction | WHIR | **Total** |
 |---|---|---|---|---|---|---|---|---|
-| riscv (h = 23), measured | 133.95 | 152.94 | 153.94 | 149.04 | 142.86 | 138.44 | 128.32 | **128.32** |
+| riscv (h = 23), measured | 133.95 | 152.94 | 153.94 | 149.04 | 142.86 | 138.74 | 128.32 | **128.32** |
 | group proof, 1 to 15 tables (h = 23), measured | the block's | 152.94 | 153.94 | 149.04 | 149.86 to 149.48 | 150.04 to 146.58 | 128.32 | **128.32** |
 | the global LogUp's round, once per block | 133.95 | | | | | | | **133.95** |
 | convert / the global LogUp's nodes / combine / deferred, measured (dev set) | 133.95 | 152.94 | 153.94 | 148.71 | 147.29 | 143.48 | 128.39 | **128.39** |

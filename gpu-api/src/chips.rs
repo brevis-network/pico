@@ -537,6 +537,22 @@ unsafe extern "C" {
         stream: cudaStream_t,
     ) -> Error;
 
+    /// MemoryCopy's trace from the staged calls and rows (`FfiMemoryCopyCall`,
+    /// `FfiMemoryCopyRow`), its byte lookups into `d_byte_trace`.
+    pub fn cuda_memory_copy_generate_main(
+        num_cols: usize,
+        num_calls: usize,
+        num_rows: usize,
+        trace_size: usize,
+        d_calls: *const c_void,
+        d_rows: *const c_void,
+        code_start: u64,
+        code_end: u64,
+        d_trace: *mut c_void,
+        d_byte_trace: *mut c_void,
+        stream: cudaStream_t,
+    ) -> Error;
+
     pub fn cuda_memory_local_generate_extra_record_and_main_u64(
         num_cols: usize,
         event_size: usize,

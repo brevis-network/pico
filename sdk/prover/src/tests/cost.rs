@@ -112,6 +112,7 @@ fn every_air_has_its_component() {
         ("Bls12381G2DoubleAssign", Precompile),
         ("Blake2bControl", Precompile),
         ("Blake2bRound", Precompile),
+        ("MemoryCopy", Rv64),
     ];
     let actual: Vec<_> = (0..)
         .map_while(|id| Some((air_name(id)?, CostComponent::of_air(id))))

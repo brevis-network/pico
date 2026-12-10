@@ -174,6 +174,11 @@ pub fn field_digests(record: &EmulationRecord) -> Vec<FieldDigest> {
             digest(&record.global_lookup_events),
         ),
         ("precompile_events", precompiles.len(), digest(&precompiles)),
+        (
+            "memory_copy_events",
+            record.memory_copy_events.len(),
+            digest(&record.memory_copy_events),
+        ),
         (PUBLIC_VALUES, 1, digest(&record.public_values)),
         ("is_cpu_chunk", 1, digest(&record.is_cpu_chunk)),
         ("is_last", 1, digest(&record.is_last)),
@@ -227,6 +232,7 @@ pub fn record_streams(record: &EmulationRecord) -> Vec<(&'static str, usize, usi
                 .map(|events| std::mem::size_of_val(events.as_slice()))
                 .sum(),
         ),
+        vec("memory_copy_events", &record.memory_copy_events),
     ]
 }
 
