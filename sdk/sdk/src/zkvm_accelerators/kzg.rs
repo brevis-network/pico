@@ -1,7 +1,7 @@
 //! EIP-4844 point evaluation: the KZG proof check, on the BLS12-381 pairing. The caller checks
 //! the versioned hash.
 
-use bls12_381::{multi_miller_loop, G1Affine, G1Projective, G2LineCoeffs, G2Prepared, Gt, Scalar};
+use bls12_381::{multi_miller_loop, G1Affine, G1Projective, G2LineCoeffs, G2Prepared, Scalar};
 
 use super::{arg, out, ZkvmStatus, ZKVM_EFAIL, ZKVM_EOK};
 
@@ -76,8 +76,9 @@ fn verify(commitment: G1Affine, z: Scalar, y: Scalar, proof: G1Affine) -> bool {
         G2Prepared::from_line_coeffs(&NEG_G2),
         G2Prepared::from_line_coeffs(&TAU_G2),
     );
-    multi_miller_loop(&[(&lhs, &neg_g2), (&proof, &tau_g2)]).final_exponentiation()
-        == Gt::identity()
+    // Only whether the product is 1: from the host's witness where there is one (see
+    // `zkvm_bls12_pairing`).
+    multi_miller_loop(&[(&lhs, &neg_g2), (&proof, &tau_g2)]).final_exponentiation_is_identity()
 }
 
 /// A compressed G1 point. Its x is checked against the modulus first: the library parses it with
@@ -105,7 +106,7 @@ fn field_element(bytes: &[u8; 32]) -> Option<Scalar> {
 
 #[cfg(test)]
 mod tests {
-    use bls12_381::{G2Affine, G2Projective};
+    use bls12_381::{G2Affine, G2Projective, Gt};
 
     use super::*;
 

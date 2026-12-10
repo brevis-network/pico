@@ -952,7 +952,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=c4ac85d7b6937be24006d80b6e900a438fba7e0a#c4ac85d7b6937be24006d80b6e900a438fba7e0a"
+source = "git+https://github.com/brevis-network/bls12_381?rev=b334d9b565a643e7fffd199e88b6b0537a9094da#b334d9b565a643e7fffd199e88b6b0537a9094da"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -2183,7 +2183,7 @@ dependencies = [
 [[package]]
 name = "kzg-rs"
 version = "0.2.8"
-source = "git+https://github.com/brevis-network/kzg-rs.git?rev=73116207c49b3cec0a49126cfc0ecb6f7d13a73b#73116207c49b3cec0a49126cfc0ecb6f7d13a73b"
+source = "git+https://github.com/brevis-network/kzg-rs.git?rev=e70103f9a72573c9502bada19ad8ef0d82d6c045#e70103f9a72573c9502bada19ad8ef0d82d6c045"
 dependencies = [
  "bls12_381",
  "ff",
@@ -4285,7 +4285,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477#23dba0b6ffecc5d4db3d85e3b63cc2a72a84d477"
+source = "git+https://github.com/brevis-network/bn?rev=a69cd991f92483f265e7f59f12ea13695bb8d08f#a69cd991f92483f265e7f59f12ea13695bb8d08f"
 dependencies = [
  "bytemuck",
  "byteorder",

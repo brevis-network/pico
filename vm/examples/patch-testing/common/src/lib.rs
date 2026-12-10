@@ -29,9 +29,30 @@ use serde::Serialize;
 /// `run_proof!([SYSCALL, ..], commits = bytes, input, ..)`: the syscalls the patched crate must
 /// reach, the bytes the guest must commit, then one input per guest read, in order.
 ///
+/// `run_proof!([SYSCALL, ..], commits = bytes, at_most = [(SYSCALL, calls), ..], input, ..)`
+/// also caps the calls of some precompiles over the run. A patched crate that takes a cheap path
+/// when it can, and otherwise a dear one that commits the same bytes, proves either way; the cap
+/// is what tells the two apart.
+///
 /// The ELF is the one the app beside the prover builds, or `ELF_PATH` when set.
 #[macro_export]
 macro_rules! run_proof {
+    (
+        [ $( $syscall:ident ),+ $(,)? ],
+        commits = $commits:expr,
+        at_most = [ $( ( $capped:ident, $calls:expr ) ),+ $(,)? ]
+        $(, $input:expr )* $(,)?
+    ) => {{
+        let mut input = $crate::Input::default();
+        $( input.write(&$input); )*
+        $crate::run_capped(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../app/elf/riscv64im-pico-zkvm-elf"),
+            &[ $( $crate::SyscallCode::$syscall ),+ ],
+            ::core::convert::AsRef::<[u8]>::as_ref(&$commits),
+            &[ $( ($crate::SyscallCode::$capped, $calls) ),+ ],
+            input,
+        )
+    }};
     ( [ $( $syscall:ident ),+ $(,)? ], commits = $commits:expr $(, $input:expr )* $(,)? ) => {{
         let mut input = $crate::Input::default();
         $( input.write(&$input); )*
@@ -85,10 +106,21 @@ fn to_hex(bytes: &[u8]) -> String {
 
 /// Run one case and exit. `ELF_PATH`, when set, replaces `default_elf`.
 pub fn run(default_elf: &str, syscalls: &[SyscallCode], commits: &[u8], input: Input) -> ! {
+    run_capped(default_elf, syscalls, commits, &[], input)
+}
+
+/// [`run`], with at most `calls` calls of each capped precompile over the run.
+pub fn run_capped(
+    default_elf: &str,
+    syscalls: &[SyscallCode],
+    commits: &[u8],
+    caps: &[(SyscallCode, u64)],
+    input: Input,
+) -> ! {
     setup_logger();
     let elf_path =
         std::env::var_os("ELF_PATH").map_or_else(|| PathBuf::from(default_elf), PathBuf::from);
-    match check(&elf_path, syscalls, commits, &input) {
+    match check(&elf_path, syscalls, commits, caps, &input) {
         Ok(report) => {
             println!("patch result: ok: {report}");
             process::exit(0)
@@ -104,9 +136,15 @@ fn check(
     elf_path: &Path,
     syscalls: &[SyscallCode],
     commits: &[u8],
+    caps: &[(SyscallCode, u64)],
     input: &Input,
 ) -> Result<String, String> {
-    if let Some(code) = syscalls.iter().find(|code| code.should_send() == 0) {
+    let capped = caps.iter().map(|(code, _)| code);
+    if let Some(code) = syscalls
+        .iter()
+        .chain(capped)
+        .find(|code| code.should_send() == 0)
+    {
         return Err(format!(
             "{code:?} is not a precompile, so its calls cannot be counted"
         ));
@@ -135,6 +173,14 @@ fn check(
             to_hex(&execution.committed_bytes),
             to_hex(commits)
         ));
+    }
+    for &(code, cap) in caps {
+        let calls = execution.precompile_calls.get(&code).copied().unwrap_or(0);
+        if calls > cap {
+            return Err(format!(
+                "{code:?} ran {calls} times, more than the {cap} the case allows ({counts})"
+            ));
+        }
     }
 
     // Printed before proving, so the evidence survives a prove that runs out of memory.

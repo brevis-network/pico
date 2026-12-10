@@ -9,8 +9,8 @@ use pico_sdk::{
     io::{commit_bytes, read_vec},
     zkvm_accelerators::{
         zkvm_bls12_g1_add, zkvm_bls12_g1_msm, zkvm_bls12_g2_add, zkvm_bls12_g2_msm,
-        zkvm_bls12_map_fp2_to_g2, zkvm_bls12_map_fp_to_g1, zkvm_kzg_point_eval, Bls12G1MsmPair,
-        Bls12G2MsmPair, ZKVM_EFAIL, ZKVM_EOK,
+        zkvm_bls12_map_fp2_to_g2, zkvm_bls12_map_fp_to_g1, zkvm_bls12_pairing, zkvm_kzg_point_eval,
+        Bls12G1MsmPair, Bls12G2MsmPair, Bls12PairingPair, ZKVM_EFAIL, ZKVM_EOK,
     },
 };
 
@@ -401,6 +401,63 @@ pub fn main() {
         println!("cycle-tracker-end: bls12_381-pairing-check");
 
         assert_eq!(product, Gt::identity());
+
+        // The same product, asked only whether it is 1, which the host's witness answers.
+        println!("cycle-tracker-start: bls12_381-pairing-check-witness");
+        let holds = multi_miller_loop(&[(&p1.into(), &q1_prepared), (&p2.into(), &q2_prepared)])
+            .final_exponentiation_is_identity();
+        println!("cycle-tracker-end: bls12_381-pairing-check-witness");
+
+        assert!(holds);
+    }
+
+    // Pairing checks through the crate and through the SDK's entry point: e(aG, bH) * e(-cG, H)
+    // is 1 exactly when c = ab. Where it is, the host's witness answers (fd 18); where it is not,
+    // the host has none and the final exponentiation is computed, which gives the same verdict.
+    // A pair with the point at infinity counts as 1, and no pairs fail, as in EIP-2537.
+    {
+        let h = G2Affine::generator();
+        for (a, b, c) in [(2u64, 3, 6), (2, 5, 10), (3, 3, 10), (5, 7, 36)] {
+            let p1 = G1Affine::from(G1Projective::generator() * Scalar::from(a));
+            let q1 = G2Affine::from(G2Projective::generator() * Scalar::from(b));
+            let p2 = G1Affine::from(-(G1Projective::generator() * Scalar::from(c)));
+            let holds = c == a * b;
+            let product =
+                multi_miller_loop(&[(&p1, &G2Prepared::from(q1)), (&p2, &G2Prepared::from(h))]);
+            assert_eq!(product.final_exponentiation() == Gt::identity(), holds);
+            assert_eq!(product.final_exponentiation_is_identity(), holds);
+
+            let pairs = [
+                Bls12PairingPair {
+                    g1: encoded_g1(&p1),
+                    g2: encoded_g2(&q1),
+                },
+                Bls12PairingPair {
+                    g1: encoded_g1(&p2),
+                    g2: encoded_g2(&h),
+                },
+            ];
+            let mut verified = !holds;
+            assert_eq!(
+                unsafe { zkvm_bls12_pairing(pairs.as_ptr(), 2, &mut verified) },
+                ZKVM_EOK
+            );
+            assert_eq!(verified, holds);
+        }
+        let pairs = [Bls12PairingPair {
+            g1: [0; 96],
+            g2: encoded_g2(&h),
+        }];
+        let mut verified = false;
+        assert_eq!(
+            unsafe { zkvm_bls12_pairing(pairs.as_ptr(), 1, &mut verified) },
+            ZKVM_EOK
+        );
+        assert!(verified);
+        assert_eq!(
+            unsafe { zkvm_bls12_pairing(pairs.as_ptr(), 0, &mut verified) },
+            ZKVM_EFAIL
+        );
     }
 
     // Inverses and square roots. The guest takes each from a hint and only checks it, and which
