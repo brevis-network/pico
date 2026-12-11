@@ -7,8 +7,8 @@
 
 use super::{
     default_hook_map, FD_BLS12_381_FINAL_EXP, FD_BLS12_381_INVERSE, FD_BLS12_381_SQRT,
-    FD_BN254_FINAL_EXP, FD_EDDECOMPRESS, FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV, FD_FP_SQRT,
-    FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
+    FD_BN254_FINAL_EXP, FD_BN254_G2_SLOPES, FD_EDDECOMPRESS, FD_FP2_INV, FD_FP2_SQRT, FD_FP_INV,
+    FD_FP_SQRT, FD_SECP256K1_GLV, SECP256K1_ECRECOVER,
 };
 use crate::chips::gadgets::{
     curves::{
@@ -38,7 +38,7 @@ type Case = (Vec<u8>, Option<Vec<Vec<u8>>>);
 fn the_default_hook_map_serves_exactly_the_hook_fds() {
     let mut served: Vec<u32> = default_hook_map().keys().copied().collect();
     served.sort_unstable();
-    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    assert_eq!(served, [5, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
 }
 
 #[test]
@@ -56,6 +56,7 @@ fn every_hook_gives_its_known_answers() {
         (FD_SECP256K1_GLV, secp256k1_glv_cases()),
         (FD_BN254_FINAL_EXP, bn254_final_exp_cases()),
         (FD_BLS12_381_FINAL_EXP, bls12_381_final_exp_cases()),
+        (FD_BN254_G2_SLOPES, bn254_g2_slopes_cases()),
     ];
 
     let mut covered: Vec<u32> = cases.iter().map(|(fd, _)| *fd).collect();
@@ -1060,6 +1061,131 @@ fn the_bls12_381_final_exponentiation_hook_gives_its_known_answers() {
         let answer = [vec![1], unhex(&c.concat())].concat();
         assert_eq!(hook(&request), vec![answer], "g = {g:?}");
     }
+}
+
+/// Three points of BN254's G2 as the guest asks for them: 384 bytes. A point at `(0, 0)` doubles
+/// by dividing by zero, so the hook answers it with nothing and the guest falls back.
+fn bn254_g2_slopes_cases() -> Vec<Case> {
+    let q = Bn254BaseField::modulus();
+    let mut at_modulus = unhex(&G2_SLOPES_GENERATOR_REQUEST.concat());
+    at_modulus[352..384].copy_from_slice(&be(&q, 32));
+    vec![
+        (vec![0; 384], Some(vec![vec![]])),
+        (vec![0; 383], None),
+        (vec![0; 385], None),
+        (at_modulus, None),
+    ]
+}
+
+/// The request the bn fork's guest makes for G2's generator `Q`: `Q`, `pi(Q)` and `-pi^2(Q)`, as
+/// the fork computes them.
+const G2_SLOPES_GENERATOR_REQUEST: [&str; 8] = [
+    "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed198e9393920d483a7260bfb731fb5d25",
+    "f1aa493335a9e71297e485b7aef312c212c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa",
+    "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b1e90992b13fc8e562f6839592f0f452b",
+    "62d162aea782a401520fddb6b3cd62500d6b98e29dca4786eaf4ea76d5e5883ed4169e25e55f247b9f5ac1e62410e140",
+    "0957319384dacb13be8dc707070ab3d2f7279a2907b2f1aa942881b2d7c9d081211deca8c1d666d2bbf7862af1db06c4",
+    "60561e089558a2fbdfdd52b511756e532f05d40e0a908579339a64b1e404b9ddc3ff696d01800a9069601c4e6c6942b9",
+    "148e02f3766351d2edd3ec9bfeac8977e491187c53713c2e1ba2afaed69531bf12c85ea5db8c6deb4aab71808dcb408f",
+    "e3d1e7690c43d37b4ce6cc0166fa7daa090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b",
+];
+
+/// The first and last of the 87 slopes the fork computes for the generator, each as its two
+/// coefficients, little-endian.
+const G2_SLOPES_GENERATOR_FIRST: &str =
+    "d5d324a2bfdc4e090173344de6543b198ae6cdca685e0098bc32445c93b27d233756411d804ea4fb35a74b6bdd05fafabae99a80c13e7c706a827d4ae1774012";
+const G2_SLOPES_GENERATOR_LAST: &str =
+    "2cdfaa463a040580586aa9432621c5f0824578a1d8897ba397224b5d3fefe922318a46585a6ecf74846d6f8ce5079bc7f10e9375ace61ceb30726c759a83490f";
+
+/// The guest takes each slope `lambda` of a step from `num / den` only after checking
+/// `lambda * den = num`, and the step's next point from `lambda`. This walks the guest's steps
+/// for the generator in plain integers, apart from the hook's arithmetic, and checks every slope
+/// the hook gives.
+#[test]
+fn every_g2_slope_passes_the_guests_check() {
+    let hook = default_hook_map()[&FD_BN254_G2_SLOPES];
+    let q = Bn254BaseField::modulus();
+    type F2 = (BigUint, BigUint);
+    let add = |a: &F2, b: &F2| -> F2 { ((&a.0 + &b.0) % &q, (&a.1 + &b.1) % &q) };
+    let sub = |a: &F2, b: &F2| -> F2 { ((&a.0 + &q - &b.0) % &q, (&a.1 + &q - &b.1) % &q) };
+    let mul = |a: &F2, b: &F2| -> F2 {
+        (
+            (&a.0 * &b.0 + &q * &q - &a.1 * &b.1) % &q,
+            (&a.0 * &b.1 + &a.1 * &b.0) % &q,
+        )
+    };
+    let neg = |a: &F2| sub(&(BigUint::zero(), BigUint::zero()), a);
+
+    let request = unhex(&G2_SLOPES_GENERATOR_REQUEST.concat());
+    let coefficient = |k: usize| BigUint::from_bytes_be(&request[32 * k..32 * (k + 1)]);
+    let point = |i: usize| -> (F2, F2) {
+        let c = |j: usize| (coefficient(4 * i + 2 * j), coefficient(4 * i + 2 * j + 1));
+        (c(0), c(1))
+    };
+    let (base, q1, q2) = (point(0), point(1), point(2));
+
+    let answer = hook(&request);
+    assert_eq!(answer.len(), 1);
+    let answer = &answer[0];
+    assert_eq!(answer.len(), 87 * 64, "one slope of 64 bytes for each step");
+    assert_eq!(answer[..64], unhex(G2_SLOPES_GENERATOR_FIRST));
+    assert_eq!(answer[87 * 64 - 64..], unhex(G2_SLOPES_GENERATOR_LAST));
+    let mut slopes = answer.chunks(64).map(|s| {
+        let lambda = (
+            BigUint::from_bytes_le(&s[..32]),
+            BigUint::from_bytes_le(&s[32..]),
+        );
+        assert!(
+            lambda.0 < q && lambda.1 < q,
+            "a coefficient below the modulus"
+        );
+        lambda
+    });
+    let mut step = |num: F2, den: F2| -> F2 {
+        let lambda = slopes.next().expect("a slope for every step");
+        assert_eq!(mul(&lambda, &den), num, "lambda * den = num");
+        lambda
+    };
+    // The numerator and denominator of the slope of the line through `t` and `b`.
+    let through = |t: &(F2, F2), b: &(F2, F2)| (sub(&t.1, &b.1), sub(&t.0, &b.0));
+    let next = |t: &(F2, F2), lambda: &F2, bx: &F2| -> (F2, F2) {
+        let x3 = sub(&sub(&mul(lambda, lambda), &t.0), bx);
+        let y3 = sub(&mul(lambda, &sub(&t.0, &x3)), &t.1);
+        (x3, y3)
+    };
+
+    // The fork's digits of 6x + 2 after a leading 1, the highest first: its `ATE_LOOP_COUNT_NAF`,
+    // with -1 for its 3. They are signed binary digits, but not the non-adjacent form.
+    let digits: [i8; 64] = [
+        1, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 0, -1, 0, 1, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0,
+        -1, 0, 1, 0, 0, -1, 0, 0, 0, 0, -1, 0, 1, 0, 0, 0, -1, 0, -1, 0, 0, 1, 0, 0, 0, -1, 0, 0,
+        -1, 0, 1, 0, 1, 0, 0, 0,
+    ];
+    let x = 4965661367192848881i128;
+    let value = digits.iter().fold(1i128, |v, &d| 2 * v + d as i128);
+    assert_eq!(value, 6 * x + 2);
+
+    let mut t = base.clone();
+    let neg_base = (base.0.clone(), neg(&base.1));
+    for digit in digits {
+        let x_sq = mul(&t.0, &t.0);
+        let lambda = step(add(&add(&x_sq, &x_sq), &x_sq), add(&t.1, &t.1));
+        t = next(&t, &lambda, &t.0.clone());
+        let b = match digit {
+            1 => &base,
+            -1 => &neg_base,
+            _ => continue,
+        };
+        let (num, den) = through(&t, b);
+        let lambda = step(num, den);
+        t = next(&t, &lambda, &b.0);
+    }
+    let (num, den) = through(&t, &q1);
+    let lambda = step(num, den);
+    t = next(&t, &lambda, &q1.0);
+    let (num, den) = through(&t, &q2);
+    step(num, den);
+    assert!(slopes.next().is_none(), "no slope beyond the steps");
 }
 
 fn bls12_381_element(x: u8) -> Vec<u8> {
