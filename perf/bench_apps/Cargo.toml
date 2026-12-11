@@ -18,7 +18,7 @@ pico-patch-libs = { path = "../../sdk/patch-libs" }
 # were written for the 32-bit guest target and do not reach the precompiles here. The k256 fork
 # brings its own patched `ecdsa`, and kzg-rs its own `bls12_381`, at the commit `pico-sdk` pins,
 # so neither needs an entry of its own.
-bn ={ git = "https://github.com/brevis-network/bn", package = "substrate-bn", rev = "754045ea38fa55708fe94c3db1533a1d22d29bf3" } # pico-v3.2.1
+bn ={ git = "https://github.com/brevis-network/bn", package = "substrate-bn", rev = "5a3f18adc7d599f4b1c37675a656f230a324bfec" } # pico-v3.2.1
 curve25519-dalek-ng = { git = "https://github.com/brevis-network/curve25519-dalek-ng", rev = "1d1c268fcf7e10255cf2c51dc814da9caf37d888" } # patch-v1.0.1-rv64
 k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "3adeec452daa6aecd247bd07c7494740b9af3fa6" } # k256-pico-v3.2.1
 kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "e70103f9a72573c9502bada19ad8ef0d82d6c045" } # pico-v3.2.1-0.2.8

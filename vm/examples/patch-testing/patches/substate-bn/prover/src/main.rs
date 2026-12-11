@@ -47,9 +47,9 @@ fn main() {
             BN254_FP2_MUL
         ],
         commits = commits,
-        // With all five witnesses the guest makes 96,718 calls. Restoring the full final
-        // exponentiation in zkvm_bn254_pairing alone gives the same bytes in 99,666 calls.
+        // With all five witnesses the guest makes 96,769 calls. Restoring the full final
+        // exponentiation in zkvm_bn254_pairing alone gives the same bytes in 99,717 calls.
         // Cap halfway between the two and remeasure both paths when their counts change.
-        at_most = [(BN254_FP2_MUL, 98_192)],
+        at_most = [(BN254_FP2_MUL, 98_243)],
     );
 }

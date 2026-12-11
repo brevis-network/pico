@@ -36,7 +36,7 @@ bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9
 k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "3adeec452daa6aecd247bd07c7494740b9af3fa6", default-features = false, features = ["ecdsa", "alloc"] } # k256-pico-v3.2.1
 p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "282fb6ab74756d002a22c11d65b9847cf52da7c5", default-features = false, features = ["ecdsa", "alloc"] } # p256-pico-v3.2.1
 ripemd = { version = "0.1.3", default-features = false }
-substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "754045ea38fa55708fe94c3db1533a1d22d29bf3" } # pico-v3.2.1
+substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "5a3f18adc7d599f4b1c37675a656f230a324bfec" } # pico-v3.2.1
 hex.workspace = true
 serde_json.workspace = true
 # `init_logger`, a host program's: behind `logger` so a guest that turns it off locks none of it.
