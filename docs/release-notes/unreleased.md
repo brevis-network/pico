@@ -75,6 +75,15 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   code. A guest that writes to this fd needs a prover with it, as for the `Fp2` hooks above. The
   hook runs inside the write that asks it, for about 2 ms of host time on one core, with a witness
   or without.
+- **A host hook for the slopes of BN254's Miller-loop lines in affine coordinates**: fd 19
+  (`FD_BN254_G2_SLOPES`). It answers a point `Q` of G2, with `pi(Q)` and `-pi^2(Q)`, with the
+  slope of each of the 87 steps that precompute the lines for `Q` in affine coordinates: a
+  doubling for each digit of the `bn` fork's `ATE_LOOP_COUNT_NAF`, an addition of `Q` or `-Q` for
+  each digit that is not zero, then the addition of `pi(Q)` and the line through `-pi^2(Q)`. When
+  a step divides by zero it answers with none, and the guest falls back to projective
+  coordinates. The guest checks each slope with one multiplication in `Fq2`. A guest that writes
+  to this fd needs a prover with it, as for the `Fp2` hooks above. The hook runs inside the write
+  that asks it, for about 0.36 ms of host time on one core.
 - **`execute_with_cost`** on `ProverBuilder` and `Prover`: `execute_chunked`'s `Execution` and
   `estimate_cost`'s `CostEstimate` from one chunked emulation, equal to what the two calls return.
   On the snapshot pipeline, the default, each record is counted as the run hands it on and then
@@ -94,12 +103,13 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   `p256-pico-v3.2.1`. `perf/bench_apps` pins `kzg-rs` on `pico-v3.2.1-0.2.8`, where it takes the
   same `bls12_381`. The four crates take `pico-patch-libs` from commits of dev, no longer from the
   `rv64` branch: `k256` and `p256` from one that has the double-scalar multiplication below,
-  `bls12_381` and `substrate-bn` from an earlier one. Their `read_vec` calls
-  `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table needs this
-  `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that inverts or
-  takes a square root in `Fp2` needs a prover that has them; `k256` asks the hook for the split of
-  a scalar, so a guest that verifies or recovers a secp256k1 signature needs a prover that has it.
-  The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
+  `bls12_381` from a later one that has fd 18, and `substrate-bn` from one that has fd 19. Their
+  `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table
+  needs this `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that
+  inverts or takes a square root in `Fp2` needs a prover that has them. BN254 pairings use fd 19 to
+  get slopes for their affine lines and need a prover with that hook. `k256` asks the hook for the
+  split of a scalar, so a guest that verifies or recovers a secp256k1 signature needs a prover
+  that has it. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
   [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
 
 ## Fixed
@@ -201,6 +211,12 @@ fixtures at 30M gas.
   exponentiation, and computes the final exponentiation as before when the product is not 1.
   `ec_pairing_2_pair`, whose 264 checks all hold, retires 21.9% fewer instructions and proves 16%
   faster on four GPUs and 22% faster on one. (#169)
+- **BN254 pairings precompute Miller-loop lines in affine coordinates.** The `substrate-bn` that
+  `pico-sdk` pins checks each slope from fd 19 with one `Fq2` multiplication and falls back to
+  projective coordinates when the hook returns an empty hint. Including the check, a doubling
+  costs about 14 `Fq2` operations and an addition 12, compared with 31 and 23 in projective
+  coordinates. In the 30M `ec_pairing_2_pair` fixture, guest cycles fell by 6.8% and proving time
+  fell from 66.932 s to 59.248 s on one RTX 5090 and from 45.541 s to 43.754 s on four. (#171)
 - **A BLS12-381 pairing check that holds skips the final exponentiation.** `zkvm_bls12_pairing`
   and `zkvm_kzg_point_eval` ask the `bls12_381` that `pico-sdk` pins only whether the product of
   the pairings is 1. In the zkVM, `final_exponentiation_is_identity` checks a witness from fd 18

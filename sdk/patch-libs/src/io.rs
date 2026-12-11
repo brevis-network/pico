@@ -48,6 +48,9 @@ pub const FD_BN254_FINAL_EXP: u32 = 17;
 /// The file descriptor through which to access `hook_bls12_381_final_exp`.
 pub const FD_BLS12_381_FINAL_EXP: u32 = 18;
 
+/// The file descriptor through which to access `hook_bn254_g2_slopes`.
+pub const FD_BN254_G2_SLOPES: u32 = 19;
+
 /// A writer that writes to a file descriptor inside the zkVM.
 pub struct SyscallWriter {
     pub fd: u32,
