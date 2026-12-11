@@ -13,6 +13,12 @@
 //! copies, fills, clones and `==` lower to `memcpy` / `memset` / `bcmp`, and LLVM turns a plain
 //! byte loop into one too, which would check each function against itself.
 //!
+//! The input is one `bool`. `false` runs every case above. `true` is the proof's run
+//! (`sdk/prover/src/tests/precompiles.rs`): the copies, fills and moves of [`PROOF_LENGTHS`], every
+//! one a MEMCPY or MEMSET ecall, at every alignment and both ways round for `memmove`, with nothing
+//! checked. The full run checks them; the proof's run only has to be small enough to prove on a
+//! 16 GiB host, and its reference loops are most of the full run's 64 M cycles.
+//!
 //! `main` returns 0 when every case holds, and otherwise the function's number (1 `memcpy`,
 //! 2 `memset`, 3 `memmove`, 4 `memcmp` or `bcmp`), after printing the failing case to stderr.
 //! `sdk/prover/src/tests/memory_functions.rs` runs it; the built ELF ships as
@@ -39,6 +45,9 @@ extern "C" {
 const BUF: usize = 320;
 const GUARD: usize = 16;
 const LENGTHS: [usize; 13] = [47, 48, 63, 64, 65, 72, 79, 80, 127, 128, 129, 255, 257];
+/// The proof's lengths: the shortest call that is an ecall, an odd tail, whole dwords, and a body
+/// of many dwords with an odd tail.
+const PROOF_LENGTHS: [usize; 4] = [16, 23, 64, 257];
 
 fn lengths() -> impl Iterator<Item = usize> {
     (0..=40).chain(LENGTHS)
@@ -51,7 +60,7 @@ fn pattern(i: usize, salt: u8) -> u8 {
 
 /// How much of the buffer a case of length `n` can touch, its guards included: the largest
 /// offset (7, plus memmove's distance of 9) and a guard on each side. Only this much is filled and
-/// compared, which keeps the run near 70 M cycles.
+/// compared, which keeps the full run near 64 M cycles.
 fn span(n: usize) -> usize {
     GUARD + 7 + 9 + n + GUARD
 }
@@ -79,6 +88,10 @@ fn differs(a: &[u8; BUF], b: &[u8; BUF], len: usize) -> Option<usize> {
 }
 
 pub fn main() -> i32 {
+    if pico_sdk::io::read_as::<bool>() {
+        exercise();
+        return 0;
+    }
     if let Err(case) = check_memcpy() {
         eprintln!("memcpy fails: {case}");
         return 1;
@@ -96,6 +109,44 @@ pub fn main() -> i32 {
         return 4;
     }
     0
+}
+
+/// The proof's run: the calls alone, at every alignment of [`PROOF_LENGTHS`].
+fn exercise() {
+    let src = filled(7, BUF);
+    let mut buf = [0u8; BUF];
+    for s in 0..8 {
+        for d in 0..8 {
+            for n in PROOF_LENGTHS {
+                unsafe {
+                    memcpy(
+                        buf.as_mut_ptr().add(GUARD + d).cast(),
+                        src.as_ptr().add(GUARD + s).cast(),
+                        n,
+                    );
+                    // 9 bytes apart within one buffer, as `check_memmove`: overlapping both ways.
+                    memmove(
+                        buf.as_mut_ptr().add(GUARD + d + 9).cast(),
+                        buf.as_ptr().add(GUARD + s).cast(),
+                        n,
+                    );
+                    memmove(
+                        buf.as_mut_ptr().add(GUARD + d).cast(),
+                        buf.as_ptr().add(GUARD + s + 9).cast(),
+                        n,
+                    );
+                }
+            }
+        }
+    }
+    for c in [0, 0x5a, 0xff, 0x1ab] {
+        for d in 0..8 {
+            for n in PROOF_LENGTHS {
+                unsafe { memset(buf.as_mut_ptr().add(GUARD + d).cast(), c, n) };
+            }
+        }
+    }
+    core::hint::black_box(&buf);
 }
 
 fn check_memcpy() -> Result<(), String> {

@@ -26,6 +26,7 @@ mod fixture;
 #[cfg(feature = "cuda")]
 mod gpu;
 mod heap;
+mod math_functions;
 mod memory_functions;
 mod options;
 mod pipeline;

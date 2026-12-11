@@ -177,6 +177,9 @@ pub struct EventCounter {
     /// The misaligned loads and stores: the `MemoryUnaligned` chip's rows, which the host
     /// generates.
     pub num_memory_unaligned: usize,
+    /// The `MemoryCopy` chip's rows, which the host generates: a control row and a row per
+    /// destination dword for each MEMCPY / MEMSET call.
+    pub num_memory_copy_rows: usize,
 
     pub start_indices: StartIndices,
 
@@ -559,6 +562,11 @@ impl Traced<'_> {
         MemoryLocalChip::<F>::count_extra_records(record, counter);
 
         self.count_memory_rows(counter);
+        counter.num_memory_copy_rows = record
+            .memory_copy_events
+            .iter()
+            .map(crate::chips::chips::riscv_memory::copy::event::MemoryCopyEvent::rows)
+            .sum();
 
         self.count_divrem_extras(counter);
 

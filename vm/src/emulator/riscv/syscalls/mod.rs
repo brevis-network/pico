@@ -7,6 +7,7 @@ mod deferred;
 mod halt;
 mod hint;
 pub mod host;
+mod memory_copy;
 pub mod precompiles;
 pub mod syscall_context;
 mod unconstrained;
@@ -120,6 +121,15 @@ where
     syscall_map.insert(SyscallCode::SHA_COMPRESS, Arc::new(Sha256CompressSyscall));
 
     syscall_map.insert(SyscallCode::HALT, Arc::new(HaltSyscall));
+
+    syscall_map.insert(
+        SyscallCode::MEMCPY,
+        Arc::new(memory_copy::MemoryCopySyscall { is_copy: true }),
+    );
+    syscall_map.insert(
+        SyscallCode::MEMSET,
+        Arc::new(memory_copy::MemoryCopySyscall { is_copy: false }),
+    );
 
     syscall_map.insert(
         SyscallCode::KECCAK_PERMUTE,

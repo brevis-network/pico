@@ -1657,6 +1657,26 @@ impl RiscvEmulator {
         Ok(target)
     }
 
+    /// Read a register for a syscall proven in the chunk (`SyscallCode::is_in_chunk`), at
+    /// `position` of the ECALL's clk, and return the access for the syscall's chip. Unlike
+    /// [`Self::rr`] it fills none of the instruction's access slots, which are the Cpu row's.
+    pub(crate) fn rr_in_chunk(
+        &mut self,
+        register: Register,
+        position: MemoryAccessPosition,
+    ) -> MemoryReadRecord {
+        let reg_idx = register_event_addr_u32(register);
+        let prev = self.state.registers[reg_idx as usize];
+        let value = self.read_register_common(reg_idx, position, false, true, true);
+        MemoryReadRecord::new(
+            value,
+            self.chunk(),
+            self.timestamp(&position),
+            prev.chunk,
+            prev.timestamp,
+        )
+    }
+
     /// Read from a register.
     #[inline]
     pub fn rr(&mut self, register: Register, position: MemoryAccessPosition) -> RvValue {
@@ -3257,8 +3277,8 @@ mod tests {
     }
 
     /// With cycle tracking on, the report counts the instructions run inside each memory
-    /// function the ELF's symbol table names. The guest is the memory-function test,
-    /// which runs `memcpy`, `memset` and `memmove` tens of thousands of times.
+    /// function the ELF's symbol table names. The guest is the memory-function test, in its full
+    /// run (input `false`), which runs `memcpy`, `memset` and `memmove` tens of thousands of times.
     #[test]
     fn cycle_tracking_reports_the_memory_functions() {
         const ELF: &[u8] =
@@ -3275,6 +3295,9 @@ mod tests {
             Arc::new(RecordFinalPvsState::default()),
             opts,
         );
+        let mut stdin = EmulatorStdin::new_builder::<KoalaBearPoseidon2>();
+        stdin.write(&false);
+        emulator.write_stdin(&stdin.finalize());
         let mut tracked = std::collections::HashMap::<String, u64>::new();
         loop {
             let report = emulator.emulate_batch(&mut |_| {}).unwrap();

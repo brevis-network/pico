@@ -35,7 +35,12 @@ const DATA: u64 = 0x2_0000;
 /// The rows of `field_digests` the emulator writes while it runs: not the public values, of which
 /// the emulator writes only the chunk's boundary and the digest words, compared on their own, nor
 /// the events the chips derive later.
-const WRITTEN: [&str; 3] = ["history", "add_events", "cpu_local_memory_chain"];
+const WRITTEN: [&str; 4] = [
+    "history",
+    "add_events",
+    "cpu_local_memory_chain",
+    "memory_copy_events",
+];
 
 fn r(opcode: Opcode, rd: u8, rs1: u64, rs2: u64) -> Instruction {
     Instruction::new(opcode, rd, rs1, rs2, false, false)
@@ -117,6 +122,35 @@ fn unconstrained() -> Arc<Program> {
     body.push(r(ADD, 13, 10, 11));
     body.push(i(LD, 14, 1, 0));
     // HALT, exit code 0.
+    body.push(i(ADD, 10, 0, 0));
+    body.extend(syscall(0));
+    Arc::new(Program::new(body, PC_BASE, PC_BASE))
+}
+
+/// MEMSET and MEMCPY calls (`a0`, `a1`, `a2`, then the code): a fill, a copy over a range that
+/// overlaps its own source, one at another offset, and a fill inside an unconstrained region,
+/// which its exit rolls back and records no event for. Then `HALT`.
+fn memory_copies() -> Arc<Program> {
+    use Opcode::*;
+    let call = |code: u64, dst: u64, a1: u64, len: u64| -> Vec<Instruction> {
+        let mut v = vec![
+            i(ADD, 10, 0, dst as i64),
+            i(ADD, 11, 0, a1 as i64),
+            i(ADD, 12, 0, len as i64),
+        ];
+        v.extend(syscall(code));
+        v
+    };
+    let mut body = Vec::new();
+    body.extend(call(0x137, DATA + 3, 0x15a, 40));
+    body.extend(call(0x136, DATA + 13, DATA + 2, 30));
+    body.extend(call(0x136, DATA + 0x100, DATA + 5, 64));
+    // ENTER_UNCONSTRAINED, then past the region's seven instructions once it exits.
+    body.extend(syscall(3));
+    body.push(b(BEQ, 5, 0, 32));
+    body.extend(call(0x137, DATA, 0xff, 32));
+    body.extend(syscall(4));
+    body.push(i(LD, 14, 0, DATA as i64 + 8));
     body.push(i(ADD, 10, 0, 0));
     body.extend(syscall(0));
     Arc::new(Program::new(body, PC_BASE, PC_BASE))
@@ -614,6 +648,7 @@ fn the_generated_code_writes_the_interpreters_records() {
         program(inline_forms()),
         program(every_helper()),
         commits(),
+        memory_copies(),
     ] {
         let interpreter = interpreted(program.clone());
         let mut emu = AotEmulatorCore::new(program.clone(), Vec::new());
@@ -701,6 +736,7 @@ fn a_run_leaves_the_core_as_it_does_with_the_sink_off() {
         unconstrained(),
         program(inline_forms()),
         commits(),
+        memory_copies(),
     ] {
         let drivers: [(&str, Driver); 2] = [
             ("generated", run_generated),
@@ -733,6 +769,7 @@ fn the_fallback_writes_the_interpreters_records() {
         unconstrained(),
         program(inline_forms()),
         commits(),
+        memory_copies(),
     ] {
         let interpreter = interpreted(program.clone());
         let mut emu = AotEmulatorCore::new(program, Vec::new());
@@ -813,4 +850,17 @@ fn a_chunk_closes_at_its_misaligned_cap_where_the_interpreter_closes_it() {
         .map(|chunk| (chunk.record.cpu_steps().len(), unaligned_len(&chunk.record)))
         .collect();
     assert_eq!(aot, interpreter);
+}
+
+/// The memory-copy program records its three calls outside the unconstrained region and none
+/// inside it, so the comparisons above compare events, not two empty lists.
+#[test]
+fn the_interpreter_records_the_memory_copies() {
+    let record = interpreted(memory_copies());
+    let events = &record.memory_copy_events;
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events.iter().map(|e| e.is_copy).collect::<Vec<_>>(),
+        [false, true, true]
+    );
 }

@@ -392,7 +392,10 @@ impl RiscvEmulator {
                 *syscall_count += 1;
 
                 let syscall_impl = self.get_syscall(syscall).cloned();
-                if syscall.should_send() != 0 {
+                // A syscall proven in the chunk (`is_in_chunk`) records its own event, which the
+                // `MemoryCopy` chip turns into the receiver of the Ecall chip's message: no
+                // `SyscallRiscv` row and no global event.
+                if syscall.should_send() != 0 && !syscall.is_in_chunk() {
                     self.chunk_split_state.record_syscall_event();
                     self.emit_syscall(clk, syscall.syscall_id(), b, c);
                 }

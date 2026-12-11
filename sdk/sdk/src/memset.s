@@ -16,9 +16,35 @@
 	.p2align	2
 	.type	memset,@function
 // a0 = dst, returned; a1 = the byte, in its low 8 bits; a2 = n. t0 walks dst.
+//
+// 16 bytes or more go to the MEMSET ecall, as `memcpy`'s do to MEMCPY: up to 2048 bytes a call,
+// a1 the byte alone.
 memset:
-	mv	t0, a0
 	andi	a1, a1, 255
+	li	t1, 16
+	bltu	a2, t1, .Lmemset_sw
+	li	t1, 2048
+	bltu	t1, a2, .Lmemset_calls
+	li	t0, 0x137
+	ecall
+	ret
+.Lmemset_calls:
+	mv	t2, a0
+	mv	t3, a2
+.Lmemset_call:
+	mv	a2, t3
+	bgeu	t1, t3, .Lmemset_last
+	mv	a2, t1
+.Lmemset_last:
+	li	t0, 0x137
+	ecall
+	add	a0, a0, a2
+	sub	t3, t3, a2
+	bnez	t3, .Lmemset_call
+	mv	a0, t2
+	ret
+.Lmemset_sw:
+	mv	t0, a0
 	li	t1, 8
 	bltu	a2, t1, .Lmemset_bytes
 	slli	t1, a1, 8

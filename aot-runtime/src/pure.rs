@@ -26,6 +26,7 @@ use pico_aot_pure::{
     FAULT_STACK_OVERFLOW, FAULT_STORE_TO_CODE, NEXT_HALT, NEXT_HOST_ERROR, SOURCE_FINGERPRINT,
 };
 use pico_vm::{
+    chips::chips::riscv_memory::copy::event::MEMORY_COPY_MAX_BYTES,
     compiler::riscv::{opcode::Opcode, program::Program, register::Register},
     emulator::riscv::{
         hook::{default_hook_map, Hook},
@@ -688,6 +689,7 @@ impl PureHost {
         let arg2 = state.regs[Register::X11 as usize];
         if self.unconstrained.is_some()
             && !matches!(code, SyscallCode::WRITE | SyscallCode::EXIT_UNCONSTRAINED)
+            && !code.is_in_chunk()
         {
             return Err(EmulationError::InvalidSyscallUsage(u64::from(code.syscall_id())).into());
         }
@@ -742,6 +744,10 @@ impl PureHost {
                 state.w(Register::X5 as usize, ret);
                 return Ok(NEXT_HALT);
             }
+            SyscallCode::MEMCPY | SyscallCode::MEMSET => {
+                self.memory_copy(state, code == SyscallCode::MEMCPY, arg1, arg2)?;
+                (ret, next)
+            }
             SyscallCode::SHA_EXTEND
             | SyscallCode::SHA_COMPRESS
             | SyscallCode::ED_ADD
@@ -789,6 +795,49 @@ impl PureHost {
         };
         state.w(Register::X5 as usize, ret);
         Ok(next)
+    }
+
+    /// MEMCPY (`is_copy`) or MEMSET: `a2` bytes from `src` (or of `src`'s low byte) to `dst`, every
+    /// source byte read before any is written, as the interpreter's `MemoryCopySyscall` does.
+    fn memory_copy(
+        &mut self,
+        state: &PureState,
+        is_copy: bool,
+        dst: u64,
+        src: u64,
+    ) -> Result<(), PureFailure> {
+        let len = state.regs[Register::X12 as usize];
+        if len == 0 || len > MEMORY_COPY_MAX_BYTES {
+            return Err(EmulationError::InvalidMemoryCopyLength(len).into());
+        }
+        if !self.mem.allowed(dst, len, true) || (is_copy && !self.mem.allowed(src, len, false)) {
+            let reason = self
+                .mem
+                .fault
+                .take()
+                .expect("a refused access keeps its fault");
+            return Err(EmulationError::from(AbnormalTermination::fault(reason)).into());
+        }
+        let byte = |mem: &FlatMemory, addr: u64| (mem.dword(addr & !7) >> (8 * (addr & 7))) as u8;
+        let bytes: Vec<u8> = if is_copy {
+            (0..len).map(|t| byte(&self.mem, src + t)).collect()
+        } else {
+            vec![src as u8; len as usize]
+        };
+        let mut dword = dst & !7;
+        while dword < dst + len {
+            self.journal_store(dword, 8);
+            let mut value = self.mem.dword(dword).to_le_bytes();
+            for (j, b) in value.iter_mut().enumerate() {
+                let addr = dword + j as u64;
+                if (dst..dst + len).contains(&addr) {
+                    *b = bytes[(addr - dst) as usize];
+                }
+            }
+            self.mem.set_dword(dword, u64::from_le_bytes(value));
+            dword += 8;
+        }
+        Ok(())
     }
 
     /// `ENTER_UNCONSTRAINED` at `pc`: steps the region to its `EXIT_UNCONSTRAINED`, which rolls the

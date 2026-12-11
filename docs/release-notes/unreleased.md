@@ -2,6 +2,14 @@
 
 What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next release is tagged.
 
+## Breaking
+
+- **New keys and whitelist.** The RISC-V machine has a new `MemoryCopy` chip, which proves the
+  MEMCPY (`0x00_00_01_36`) and MEMSET (`0x00_00_01_37`) ecalls in the chunk that runs them. The
+  RISC-V verifying key changes, and the whitelist is rebuilt: its root is `MLE_VK_ROOT` in
+  `vm/src/mle/shape_vk_bins/mle_vk_root.txt`. A proof made by 3.2.0 does not verify here, nor the
+  other way round.
+
 ## Guest heap
 
 - **Freed memory is used again.** `pico_sdk::heap::SimpleAlloc`, the allocator `entrypoint!`
@@ -33,10 +41,10 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 - **The static library registers the same allocator** for its own Rust code: memory the
   accelerators free in a C guest is used again too.
 - A guest rebuilt with this SDK has a new ELF, and so a new program key.
-- **`perf/bench_data/rv64/reth-elf` is rebuilt** with this SDK. It commits the same bytes and
-  retires about 4% fewer instructions on the p99 blocks, and its heap peaks 23–32% lower (32 MiB
-  on 24600825, was 48). The whitelist is unchanged; an ethproofs VK bundle built from it must be
-  regenerated.
+- Rebuilding the Reth guest with the reclaiming allocator preserved its committed bytes and
+  reduced retired instructions by about 4% on the p99 blocks. Peak heap usage fell by 23–32%
+  (from 48 MiB to 32 MiB on block 24600825). Deployments using the rebuilt ELF must regenerate
+  their ethproofs VK bundle for its new program key.
 
 ## Added
 
@@ -106,6 +114,13 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
 
 ## Fixed
 
+- With `pico-sdk`'s `libm` feature, `frexp`, `modf`, `sincos`, `remquo`, `lgamma_r` and their `f32`
+  forms have their libc prototypes. They were exported as Rust functions that return a tuple, so
+  nothing was written through the pointers a C caller passes: it got the returned value alone, and
+  from `sincos`, which returns none, nothing. The standard library's `f64::ln_gamma` and
+  `f32::ln_gamma`, which call `lgamma_r` and `lgammaf_r`, returned a sign of 0. A guest without the
+  feature was not affected.
+
 - **tcmalloc no longer leaks a thread cache for every short-lived thread** once other libraries,
   the CUDA ones for instance, have created 32 or more pthread keys. A binary outside this
   repository that turns on `tcmalloc` (through `pico-prover/tcmalloc`, say) must now link with
@@ -129,6 +144,13 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   the five at 17% to 22% of the bound and 23% to 29%. The whitelist gains ten shapes and its root changes. (#200)
 
 ## Performance
+
+- `memcpy` and `memset` in `pico-sdk` run a call of 16 bytes or more as one MEMCPY or MEMSET ecall
+  per 2048 bytes, proven at a row per destination dword instead of as RISC-V instructions; shorter
+  calls stay in the aligned assembly. A CPU chunk proves its calls at 2^10, 2^16 to 2^20
+  `MemoryCopy` rows, the smallest that holds them, and a chunk without a call keeps its shape.
+- `MemoryCopy`'s trace is made on the device in the `cuda` build, and `MemoryUnaligned`'s host
+  trace is made while the device chips run.
 
 The instruction counts below are of the reth stateless guest on the public zkEVM benchmark
 fixtures at 30M gas.
