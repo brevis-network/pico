@@ -95,13 +95,15 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   `p256-pico-v3.2.1`. `perf/bench_apps` pins `kzg-rs` on `pico-v3.2.1-0.2.8`, where it takes the
   same `bls12_381`. The four crates take `pico-patch-libs` from commits of dev, no longer from the
   `rv64` branch: `k256` and `p256` from one that has the double-scalar multiplication below,
-  `bls12_381` and `substrate-bn` from an earlier one. Their `read_vec` calls
-  `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table needs this
-  `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that inverts or
-  takes a square root in `Fp2` needs a prover that has them; `k256` asks the hook for the split of
-  a scalar, so a guest that verifies or recovers a secp256k1 signature needs a prover that has it.
-  The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
-  [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
+  `bls12_381` from a later one that has fd 18, and `substrate-bn` from one that has fd 19. Their
+  `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table
+  needs this `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that
+  inverts or takes a square root in `Fp2` needs a prover that has them; `substrate-bn` asks fd 19
+  for each point of G2 it pairs, so a guest that computes a BN254 pairing needs a prover that has
+  it; `k256` asks the hook for the split of a scalar, so a guest that verifies or recovers a
+  secp256k1 signature needs a prover that has it. The guest ELFs committed under `perf/bench_data`
+  are not rebuilt for these pins. [Patched crates](../patched-crates.md) has what pins what and how
+  a pin moves.
 
 ## Fixed
 
@@ -188,6 +190,13 @@ fixtures at 30M gas.
   exponentiation, and computes the final exponentiation as before when the product is not 1.
   `ec_pairing_2_pair`, whose 264 checks all hold, retires 21.9% fewer instructions and proves 16%
   faster on four GPUs and 22% faster on one. (#169)
+- **BN254's Miller loop precomputes its lines in affine coordinates.** The `substrate-bn` that
+  `pico-sdk` pins takes the slope of each step from fd 19 (Added, above) and checks it with one
+  multiplication in `Fq2`. Given its slope, a doubling costs about 14 `Fq2` operations and an
+  addition 12, the check included, where projective coordinates cost 31 and 23. Of the 30M fixtures,
+  `ec_pairing_2_pair`, whose checks all hold, takes 6.8% fewer cycles and proves 14% faster on one
+  GPU and 6% faster on four; `ec_pairing` with 24 pairs a call takes 8.8% fewer cycles and proves
+  18% faster on one GPU and 10% faster on four. (#171)
 - **A BLS12-381 pairing check that holds skips the final exponentiation.** `zkvm_bls12_pairing`
   and `zkvm_kzg_point_eval` ask the `bls12_381` that `pico-sdk` pins only whether the product of
   the pairings is 1. In the zkVM, `final_exponentiation_is_identity` checks a witness from fd 18
