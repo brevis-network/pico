@@ -66,6 +66,14 @@ this CLI's release, or from the checkout at `$PICO_SOURCE`.
 another definition: a guest that links another runs correctly but slower. reth's ELF once kept
 `compiler_builtins`' `memcpy` and retired 5 % more instructions, and nothing reported it.
 
+**MEMCPY and MEMSET.** A `memcpy` or `memset` of 16 bytes or more is one ecall per 2048 bytes,
+MEMCPY (`0x136`) or MEMSET (`0x137`): `a0` the destination, `a1` the source or the fill byte, `a2`
+the byte count. The `MemoryCopy` chip proves the call in the chunk that runs it, a control row and
+one row per destination dword, whatever the two addresses' offsets, instead of the 30 to 70
+instructions the loop below takes per call; every read comes before every write, so the call is
+`memmove`. On the EF p99 reth blocks this is about 9 % fewer cells. Shorter calls stay in the
+assembly below.
+
 **What they do.** Every load and store in them is naturally aligned. A misaligned access is
 proven too ("Misaligned accesses" below), but copy loops of them put up to 1.1 million in one of
 the reth guest's chunks, past the 2^19 a chunk holds, for about 1% fewer cells. Under 8 bytes they go one byte at a time. Otherwise `memcpy` and
@@ -102,7 +110,10 @@ source and destination alignment, lengths 0 to 40 and longer ones around the 16-
 steps, `memmove` over overlapping ranges both ways, and `memcmp` / `bcmp` on equal ranges and on
 ranges that first differ at the start, the middle or the end.
 `sdk/prover/src/tests/memory_functions.rs` runs it, and also requires the run to make no
-misaligned access; the guest is built without misaligned word accesses for that.
+misaligned access; the guest is built without misaligned word accesses for that. Its input is one
+`bool`: `false` is that run. `true` makes the `memcpy`, `memset` and `memmove` calls alone, at 16,
+23, 64 and 257 bytes, every one a MEMCPY or MEMSET ecall, at every alignment, and checks nothing:
+`sdk/prover/src/tests/precompiles.rs` proves it, small enough for a 16 GiB host.
 
 **Cycle counts.** With cycle tracking on (`EmulatorOpts::cycle_tracker`), the emulator counts the
 instructions run inside `memcpy`, `memset`, `memmove`, `memcmp`, `bcmp` and `strlen`, and reports
@@ -112,6 +123,24 @@ the program is the segments), so a stripped ELF reports none, and a function who
 helpers with other names, such as `compiler_builtins`' `memmove` in a Rust guest, counts only its
 own instructions. The memory-function test guest runs 4.3 M cycles in `memcpy`, 2.9 M in `memset`
 and 8.8 M in `memcmp` out of 70 M.
+
+## Math functions
+
+A guest has the math functions `compiler_builtins` carries, the ones the Rust standard library
+calls: `sin`, `pow`, `lgamma_r` and the like. `pico-sdk`'s `libm` feature, off by default, exports
+C math functions implemented with the `libm` crate, under their C names and with their libc
+prototypes (`sdk/sdk/src/libm.rs`), so that code calling a function `compiler_builtins` does not
+carry, such as `frexp`, `modf`, `sincos` or `remquo`, still links: C code linked into a Rust
+guest, for one. Where both define a symbol, as for `lgamma_r`, the feature's definition is the one
+linked.
+
+`cargo pico lib` builds the static library without the feature. A C guest gets the functions
+`compiler_builtins` carries from it, and the others from its own C library.
+
+**The test.** `vm/examples/patch-testing/guests/math-functions` calls the ten that return a second
+value through a pointer, `frexp`, `modf`, `sincos`, `remquo`, `lgamma_r` and their `f32` forms, by
+their libc prototypes, and checks the value returned and the value written.
+`sdk/prover/src/tests/math_functions.rs` runs it.
 
 ## Misaligned accesses
 

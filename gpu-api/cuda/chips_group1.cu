@@ -31,6 +31,9 @@
 // Memory_read_write
 #include "tracegen/riscv/memory_read_write.cuh"
 
+// MemoryCopy
+#include "tracegen/riscv/memory_copy.cuh"
+
 #include "tracegen/common/selectors_on_coset.cuh"
 
 // Trace builders that read the execution history, one header per chip family
@@ -314,6 +317,26 @@ namespace pico_gpu {
       return generate_extra_record_and_main(num_cols, event_size, trace_size, events, trace, stream, byte_trace);
     }
   } // namespace riscv_global
+
+  namespace memory_copy {
+    PICO_FFI
+    RustError::by_value cuda_memory_copy_generate_main(
+      size_t num_cols,
+      size_t num_calls,
+      size_t num_rows,
+      size_t trace_size,
+      const MemoryCopyCall* calls,
+      const MemoryCopyRow* rows,
+      uint64_t code_start,
+      uint64_t code_end,
+      field_t* trace,
+      field_t* byte_trace,
+      cudaStream_t stream)
+    {
+      return generate_main(
+        num_cols, num_calls, num_rows, trace_size, calls, rows, code_start, code_end, trace, byte_trace, stream);
+    }
+  } // namespace memory_copy
 
   PICO_FFI
   RustError::by_value cuda_selectors_on_coset(

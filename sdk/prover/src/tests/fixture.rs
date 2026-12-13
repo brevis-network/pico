@@ -38,6 +38,14 @@ pub(super) const COMMIT_OUT_OF_RANGE_ELF: &[u8] = include_bytes!(concat!(
     "/../../perf/bench_data/rv64/commit-out-of-range-elf"
 ));
 
+/// The math-functions guest (`vm/examples/patch-testing/guests/math-functions`): it checks the C
+/// math functions that write a second result through a pointer and returns the number of the first
+/// one that fails.
+pub(super) const MATH_FUNCTIONS_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/math-functions-elf"
+));
+
 /// The memory-functions guest (`vm/examples/patch-testing/guests/memory-functions`): it checks the
 /// runtime's `memcpy`, `memset` and `memmove` and returns non-zero on the first failure.
 pub(super) const MEMORY_FUNCTIONS_ELF: &[u8] = include_bytes!(concat!(

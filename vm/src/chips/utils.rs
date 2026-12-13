@@ -74,6 +74,43 @@ pub fn pad_rows_fixed<R: Clone>(
     rows.resize(next_power_of_two(nb_rows, size_log2), dummy_row);
 }
 
+/// `n` zeroed field elements for a trace a chip fills on the host. A full chunk's can be hundreds
+/// of MiB, fresh each chunk, whose first touch in 4 KiB pages is most of the time a fill takes:
+/// on Linux with `libc` (the GPU prover) the buffer asks for transparent huge pages before it is touched, and
+/// is zeroed in parallel, so it faults in 2 MiB at a time.
+pub fn zeroed_host_trace<F: p3_field::Field>(n: usize) -> Vec<F> {
+    #[cfg(all(target_os = "linux", any(feature = "cuda", feature = "mmap-memory")))]
+    {
+        use crate::iter::{PicoIterator, PicoSliceMut};
+        const HUGE: usize = 2 << 20;
+        if n * std::mem::size_of::<F>() >= 4 * HUGE {
+            let mut v: Vec<F> = Vec::with_capacity(n);
+            let start = v.as_mut_ptr() as usize;
+            let end = start + n * std::mem::size_of::<F>();
+            let aligned = start.next_multiple_of(4096);
+            // SAFETY: the range lies inside the allocation; the advice changes no contents.
+            unsafe {
+                libc::madvise(
+                    aligned as *mut libc::c_void,
+                    end.saturating_sub(aligned) & !4095,
+                    libc::MADV_HUGEPAGE,
+                );
+            }
+            v.spare_capacity_mut()
+                .pico_chunks_mut(HUGE / std::mem::size_of::<F>())
+                .for_each(|chunk| {
+                    for x in chunk {
+                        x.write(F::ZERO);
+                    }
+                });
+            // SAFETY: every element was written above.
+            unsafe { v.set_len(n) };
+            return v;
+        }
+    }
+    vec![F::ZERO; n]
+}
+
 // padding functionalities
 pub fn next_power_of_two(n: usize, fixed_power: Option<usize>) -> usize {
     match fixed_power {

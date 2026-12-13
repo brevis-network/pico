@@ -1258,6 +1258,15 @@ fn count_precompile_calls(calls: &mut BTreeMap<SyscallCode, u64>, record: &Emula
             *calls.entry(called).or_insert(0) += 1;
         }
     }
+    // MEMCPY and MEMSET are proven in their chunk, so their events are the chunk's own.
+    for event in &record.memory_copy_events {
+        let code = if event.is_copy {
+            SyscallCode::MEMCPY
+        } else {
+            SyscallCode::MEMSET
+        };
+        *calls.entry(code).or_insert(0) += 1;
+    }
 }
 
 /// Load a whitelist artifact by extension, the naming `mle_build_vk_map` writes: `.bin` is the

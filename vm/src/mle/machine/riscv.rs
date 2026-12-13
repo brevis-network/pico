@@ -52,6 +52,7 @@ use crate::{
             riscv_cpu::CpuChip,
             riscv_ecall::EcallChip,
             riscv_memory::{
+                copy::MemoryCopyChip,
                 initialize_finalize::{MemoryChipType, MemoryInitializeFinalizeChip},
                 local::MemoryLocalChip,
                 read_write::MemoryReadWriteChip,
@@ -488,6 +489,8 @@ pub mod air_id {
     /// its round chip (one row per round), appended last so the ids above stay put.
     pub const BLAKE2B_CONTROL: usize = 53;
     pub const BLAKE2B_ROUND: usize = 54;
+    /// MEMCPY and MEMSET, proven in the chunk that runs them.
+    pub const MEM_COPY: usize = 55;
 }
 
 /// Maps brevis chip `name()` → AIR id for the core set. Chips not listed are excluded from both
@@ -550,6 +553,7 @@ const INCLUDED: &[(&str, usize)] = &[
     ("Bls12381G2DoubleAssign", air_id::BLS12381_G2_DOUBLE),
     ("Blake2bControl", air_id::BLAKE2B_CONTROL),
     ("Blake2bRound", air_id::BLAKE2B_ROUND),
+    ("MemoryCopy", air_id::MEM_COPY),
 ];
 
 /// Chips whose padding rows differ from each other: the sliced KeccakPermute pads with dummy
@@ -1008,6 +1012,7 @@ pub fn mle_riscv_air_refs(program: Arc<Program>, bucket: bool) -> Vec<AirRef<Sc>
         Arc::new(Bls12381G2DoubleChip::<Kb>::default()),
         Arc::new(Blake2bControlChip::<Kb>::default()),
         Arc::new(Blake2bRoundChip::<Kb>::default()),
+        Arc::new(MemoryCopyChip::<Kb>::default()),
     ]
 }
 
@@ -4067,7 +4072,7 @@ mod tests {
             "SyscallPrecompile",
             "the precompile block ends at the precompile syscall table"
         );
-        assert_eq!(air_id::BLAKE2B_ROUND, INCLUDED.len() - 1);
+        assert_eq!(air_id::MEM_COPY, INCLUDED.len() - 1);
         // One air ref per table row, in order (constructed cheaply from an empty program).
         let airs = mle_riscv_air_refs(Arc::new(Program::default()), false);
         assert_eq!(airs.len(), INCLUDED.len());
@@ -4134,8 +4139,9 @@ mod tests {
         );
 
         // `BYTE_CHIP_INDEX`, `ECALL_CHIP_INDEX`, `HOST_TRACEGEN_PRECOMPILE_INDICES`,
-        // `MEMORY_UNALIGNED_CHIP_INDEX`, `KECCAK_TABLES_CHIP_INDEX`, `G2_CHIP_INDICES` and
-        // `BLAKE2B_CHIP_INDICES`: the list's tail, after the precompile block.
+        // `MEMORY_UNALIGNED_CHIP_INDEX`, `KECCAK_TABLES_CHIP_INDEX`, `G2_CHIP_INDICES`,
+        // `BLAKE2B_CHIP_INDICES` and `MEMORY_COPY_CHIP_INDEX`: the list's tail, after the precompile
+        // block.
         let tail = [
             "Byte",
             "Ecall",
@@ -4148,6 +4154,7 @@ mod tests {
             "Bls12381G2DoubleAssign",
             "Blake2bControl",
             "Blake2bRound",
+            "MemoryCopy",
         ];
         assert_eq!(
             listed[listed.len() - tail.len()..],

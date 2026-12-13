@@ -160,7 +160,7 @@ two-round-chunks = []
 
 # GPU prover: CUDA trace generation and the CUDA MLE/WHIR backend. Needs a CUDA toolkit to build
 # and a GPU to run; off by default, so the default build needs neither.
-cuda = ["dep:cuda-mle", "dep:pico-gpu-api", "dep:cudart", "dep:cudart-sys"]
+cuda = ["dep:cuda-mle", "dep:pico-gpu-api", "dep:cudart", "dep:cudart-sys", "dep:libc"]
 
 # Pass-throughs to `pico-mle-core`. All but `multi-field-transcript` are off by default. vm gates
 # two things of its own on them: `multi-field-transcript` the EVM path (the embed and wrap stages

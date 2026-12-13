@@ -1887,6 +1887,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-math-functions"
+version = "1.0.0"
+dependencies = [
+ "pico-sdk",
+]
+
+[[package]]
 name = "guest-memory-functions"
 version = "1.0.0"
 dependencies = [
@@ -3221,6 +3228,7 @@ dependencies = [
  "k256 0.13.4",
  "keccak",
  "lazy_static",
+ "libm",
  "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5)",
  "p3-field",
  "p3-koala-bear",

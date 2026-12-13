@@ -76,7 +76,7 @@ cudart = { git = "https://github.com/brevis-network/era-cuda.git", rev = "4277a3
 cudart-sys = { git = "https://github.com/brevis-network/era-cuda.git", rev = "4277a3558fce68b5ae48bc80055046bb1d0d6ed4" }
 # To build against a local pico-gpu checkout, override this with a `[patch]` outside this file,
 # e.g. `--config 'patch."https://github.com/brevis-network/pico-gpu.git".pico-gpu.path="<checkout>/rust"'`.
-pico-gpu = { git = "https://github.com/brevis-network/pico-gpu.git", rev = "211e38ba752f7c065d06259eef2e93cba4941c7a" }
+pico-gpu = { git = "https://github.com/brevis-network/pico-gpu.git", rev = "a6b1ba5f718ca599c3ce876f237d7ecc8952f5e1" }
 
 # misc
 amcl = { package = "snowbridge-amcl", version = "1.0.2", default-features = false, features = ["bls381"] }

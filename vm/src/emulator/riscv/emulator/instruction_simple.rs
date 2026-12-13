@@ -262,7 +262,8 @@ impl RiscvEmulator {
                 *syscall_count += 1;
 
                 let syscall_impl = self.get_syscall(syscall).cloned();
-                if syscall.should_send() != 0 {
+                // A syscall proven in the chunk sends nothing across chunks (`is_in_chunk`).
+                if syscall.should_send() != 0 && !syscall.is_in_chunk() {
                     self.chunk_split_state.record_syscall_event();
                 }
                 self.chunk_split_state.enter_syscall();
