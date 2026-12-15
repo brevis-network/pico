@@ -1,9 +1,6 @@
 // other hpps
-#include "common/exception.cuh" // CUDA_OK and cuda_error, which byte.cuh uses without including
 #include "tracegen/riscv/byte.cuh"
 #include "tracegen/riscv/instruction.cuh"
-#include "tracegen/precompiles/keccak_consts.cuh"
-#include "tracegen/precompiles/keccak_permute.cuh"
 #include "tracegen/common/poseidon2.cuh"
 #include "tracegen/recursion/public_values.cuh"
 #include "tracegen/recursion/recursion_memory_const.cuh"
@@ -12,18 +9,11 @@
 #include "tracegen/recursion/select.cuh"
 #include "tracegen/common/warmup.cuh"
 #include "tracegen/precompiles/curve_op.cuh"
-#include "tracegen/precompiles/edwards_op.cuh"
 #include "tracegen/precompiles/fp2_op.cuh"
 #include "tracegen/precompiles/fp_lt.cuh"
-#include "tracegen/precompiles/keccak_consts.cuh"
-#include "tracegen/precompiles/keccak_permute.cuh"
-#include "tracegen/precompiles/keccak_populate.cuh"
 #include "tracegen/precompiles/keccak_control.cuh"
-#include "tracegen/precompiles/keccak_round.cuh"
 #include "tracegen/riscv/memory_initialize_finalize.cuh"
 #include "tracegen/common/code_range.cuh"
-#include "tracegen/precompiles/precompile_ed_add_ed25519.cuh"
-#include "tracegen/precompiles/precompile_ed_decompress.cuh"
 #include "tracegen/precompiles/precompile_fp2_add_sub_bls12381.cuh"
 #include "tracegen/precompiles/precompile_fp2_add_sub_bn254.cuh"
 #include "tracegen/precompiles/precompile_fp2_mul_bls12381.cuh"
@@ -31,7 +21,6 @@
 #include "tracegen/precompiles/precompile_fp_op_bls381.cuh"
 #include "tracegen/precompiles/precompile_fp_op_bn254.cuh"
 #include "tracegen/precompiles/precompile_fp_op_secp256k1.cuh"
-#include "tracegen/precompiles/precompile_poseidon2.cuh"
 #include "tracegen/precompiles/precompile_sha256_compress.cuh"
 #include "tracegen/precompiles/precompile_sha256_extend.cuh"
 #include "tracegen/precompiles/precompile_uint256_mul.cuh"
@@ -241,36 +230,6 @@ namespace pico_gpu {
     } // cuda_weierstrass_decompress_secp256r1_generate_main
   } // namespace weierstrass_decompress::secp256r1
 
-  namespace ed_add::ed25519 {
-    PICO_FFI
-    RustError::by_value cuda_edwards_add_ed25519_generate_extra_record_and_main(
-      const EllipticCurveAddEvent_t* events,
-      const size_t num_events,
-      field_t* trace,
-      const size_t num_rows,
-      const size_t num_cols,
-      field_t* byte_trace,
-      cudaStream_t stream)
-    {
-      return generate_extra_record_and_main(events, num_events, trace, num_rows, num_cols, byte_trace, stream);
-    } // cuda_edwards_add_ed25519_generate_main
-  } // namespace ed_add::ed25519
-
-  namespace ed_decompress {
-    PICO_FFI
-    RustError::by_value cuda_edwards_decompress_generate_extra_record_and_main(
-      const EdDecompressEvent* events,
-      const size_t num_events,
-      field_t* trace,
-      const size_t num_rows,
-      const size_t num_cols,
-      field_t* byte_trace,
-      cudaStream_t stream)
-    {
-      return generate_extra_record_and_main(events, num_events, trace, num_rows, num_cols, byte_trace, stream);
-    } // cuda_edwards_add_ed25519_generate_main
-  } // namespace ed_decompress
-
   namespace select {
     PICO_FFI
     RustError::by_value cuda_select_generate_preprocessed(
@@ -443,24 +402,6 @@ namespace pico_gpu {
         byte_trace);
     }
   } // namespace syscall_u64
-
-  namespace precompile_poseidon2 {
-    PICO_FFI
-    RustError::by_value cuda_precompile_poseidon2_generate_extra_record_and_main(
-      size_t num_cols,
-      size_t event_size,
-      size_t trace_size,
-      const Poseidon2PermuteEvent* events,
-      field_t* trace,
-      field_t* dummy_row,
-      const field_t* round_constants,
-      cudaStream_t stream,
-      field_t* byte_trace)
-    {
-      return generate_extra_record_and_main(
-        num_cols, event_size, trace_size, events, trace, dummy_row, round_constants, stream, byte_trace);
-    }
-  } // namespace precompile_poseidon2
 
   namespace keccak {
     PICO_FFI

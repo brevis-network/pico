@@ -166,15 +166,8 @@ impl<
         Config: Poseidon2Config,
     > GpuChipBehavior<F> for Poseidon2PermuteChip<F, LinearLayers, Config>
 {
-    /// The GPU prover generates this trace on the host.
-    ///
-    /// `cuda_precompile_poseidon2_generate_extra_record_and_main` is stale: its kernel writes the
-    /// RV32 layout this chip had before the RV64 port -- one memory access per state word, the
-    /// pointers as single field elements, no address gadgets and no canonicality range checkers
-    /// -- so it cannot fill these columns and is not called. The trace is `generate_main`'s, and
-    /// the byte lookups, which `generate_main` drops, are the ones `extra_record` records, added
-    /// to the device byte table here because no kernel puts them there. They are counted into the
-    /// table as they come rather than merged into a record first: a full block raises ~6M.
+    /// Builds the trace on the host. Because `generate_main` discards its byte lookups,
+    /// the GPU prover counts the same lookup batches as `extra_record` into the device table.
     fn gpu_generate_extra_record_and_main(
         &self,
         _device_id: usize,
