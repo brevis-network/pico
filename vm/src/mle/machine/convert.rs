@@ -907,7 +907,7 @@ impl GpuConvertMachine {
         //   =2  increment a height -> OUT OF BOUNDS. Tests the precondition below. This is the
         //       mode that found the defect: an out-of-bounds height panics inside
         //       `extract_recursion_vk_layout_from_heights`, and this binary's panic hook
-        //       (`distributed-vm/bin/mle_single_node.rs:13-16`) calls `process::exit(101)` on ANY
+        //       in `distributed-vm/bin/single_node_startup.rs` calls `process::exit(101)` on any
         //       thread's panic, so a pre-build panic killed the whole run.
         let poison = std::env::var("MLE_CONVERT_PREBUILD_POISON")
             .ok()
@@ -931,9 +931,9 @@ impl GpuConvertMachine {
 
         // PRECONDITION, and it is load-bearing rather than defensive. `prebuild_program` runs on a
         // background worker, and **this binary makes a worker panic fatal**: its panic hook exits
-        // the process with 101 (`mle_single_node.rs:13-16`, so that a dead worker cannot hang the
-        // run silently). The hook fires BEFORE unwinding, so `catch_unwind` here would not help —
-        // the panic has to be prevented, not caught.
+        // the process with 101 so that a dead worker cannot hang the run silently. The hook
+        // fires before unwinding, so `catch_unwind` here would be too late. Validate the heights
+        // before calling the layout builder.
         //
         // `extract_recursion_vk_layout_from_heights` has TWO unconditional panics on a bad height
         // and both have to be prevented here, not caught:

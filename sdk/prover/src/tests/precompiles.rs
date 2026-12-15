@@ -13,38 +13,13 @@
 
 use pico_vm::emulator::riscv::syscalls::SyscallCode;
 
-use super::fixture::{LOG_STACKED_HEIGHT, MEMORY_FUNCTIONS_ELF, POSEIDON2_ELF};
+use super::fixture::{
+    ed25519_stdin, ED25519_ELF, LOG_STACKED_HEIGHT, MEMORY_FUNCTIONS_ELF, POSEIDON2_ELF,
+};
 use crate::{
     proof::{digest_words, Payload},
     Phase, Prover, Stdin,
 };
-
-/// Decompresses, adds and multiplies Ed25519 points
-/// (`vm/examples/patch-testing/patches/curve25519-dalek-ng`).
-const ED25519_ELF: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../perf/bench_data/rv64/ed25519-elf"
-));
-
-/// The basepoint, its negation and two scalars, as `vm/examples/common/parse_args.rs` writes them
-/// for this guest.
-fn ed25519_stdin() -> Stdin {
-    let mut basepoint = [0x66u8; 32];
-    basepoint[0] = 0x58;
-    let mut negated = basepoint;
-    negated[31] |= 0x80;
-    let mut scalar = [0u8; 32];
-    scalar[..4].copy_from_slice(&10u32.to_le_bytes());
-    let mut second = scalar;
-    second[4] = 1;
-    let mut stdin = Stdin::new();
-    stdin
-        .write(&basepoint)
-        .write(&negated)
-        .write(&scalar)
-        .write(&second);
-    stdin
-}
 
 fn assert_proves(guest: &str, elf: &[u8], stdin: Stdin, calls: &[SyscallCode]) {
     let mut prover = Prover::builder(elf)

@@ -18,6 +18,33 @@ pub(super) use super::scratch::scratch_dir;
 use crate::{proof::digest_words, prover::ProverBuilder, Execution, Stdin};
 use pico_vm::mle::machine::vk_map::MleVkMap;
 
+/// Decompresses, adds and multiplies Ed25519 points
+/// (`vm/examples/patch-testing/patches/curve25519-dalek-ng`).
+pub(super) const ED25519_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/ed25519-elf"
+));
+
+/// The basepoint, its negation and two scalars, as `vm/examples/common/parse_args.rs` writes them
+/// for this guest.
+pub(super) fn ed25519_stdin() -> Stdin {
+    let mut basepoint = [0x66u8; 32];
+    basepoint[0] = 0x58;
+    let mut negated = basepoint;
+    negated[31] |= 0x80;
+    let mut scalar = [0u8; 32];
+    scalar[..4].copy_from_slice(&10u32.to_le_bytes());
+    let mut second = scalar;
+    second[4] = 1;
+    let mut stdin = Stdin::new();
+    stdin
+        .write(&basepoint)
+        .write(&negated)
+        .write(&scalar)
+        .write(&second);
+    stdin
+}
+
 /// The prebuilt RV64 fibonacci guest, the same fixture `vm/src/mle/machine/riscv.rs` proves
 /// against. It commits `(n, F(n), F(n+1))` as three 32-byte big-endian words via `commit_bytes`.
 pub(super) const FIB_ELF: &[u8] = include_bytes!(concat!(
