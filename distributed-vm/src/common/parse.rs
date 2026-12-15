@@ -1,12 +1,4 @@
-use pico_perf::common::{
-    bench_field::BenchField,
-    bench_program::{BenchProgram, PROGRAMS},
-};
-use std::str::FromStr;
-
-pub fn parse_field(s: &str) -> Result<BenchField, String> {
-    BenchField::from_str(s).map_err(|e| e.to_string())
-}
+use pico_perf::common::bench_program::{BenchProgram, PROGRAMS};
 
 pub fn parse_program(s: &str) -> Result<BenchProgram, String> {
     PROGRAMS

@@ -5124,8 +5124,7 @@ fn run_pipeline(
                             // dropped: the slots run out, the take waits, emulation stalls and
                             // stops registering, and both sides idle into the scheduler's 300s
                             // "system is broken" timeout. reth-239 stalled at 61 of 122 chunks
-                            // against `MLE_HISTORY_SLOTS=64`. FRI does the same thing via
-                            // `record_store::send_proven_chunks` on every acquire.
+                            // against `MLE_HISTORY_SLOTS=64`.
                             //
                             // A no-op in single-node: this machine already removed each chunk in
                             // `take_prepared_chunk` when it proved it.
