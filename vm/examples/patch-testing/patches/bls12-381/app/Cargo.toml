@@ -14,4 +14,4 @@ bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9
 group = { version = "0.13", default-features = false }
 # Its build script writes the trusted setup for the zkVM's representation of a field element, which
 # the case reads back. At the commit perf/bench_apps pins.
-kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "e70103f9a72573c9502bada19ad8ef0d82d6c045" } # pico-v3.2.1-0.2.8
+kzg-rs = { git = "https://github.com/brevis-network/kzg-rs.git", rev = "bc4d9bf41039b1d06d9816c35192dc115f1f0e99" } # pico branch

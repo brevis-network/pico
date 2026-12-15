@@ -100,8 +100,8 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   installs, and builds `std` from source when `--rustflags` turn `unaligned-scalar-mem` off.
 - The patched curve crates that `pico-sdk` links now use revisions from the forks' `pico`
   branches. `k256` and `p256` share one `elliptic-curves` revision. The benchmark and patch-test
-  guests also use one `hashes` revision for `sha2` and `sha3`. The benchmark workspace keeps
-  `kzg-rs` on a revision of `pico-v3.2.1-0.2.8` that uses the same `bls12_381` as the SDK.
+  guests also use one `hashes` revision for `sha2` and `sha3`. Both workspaces pin `kzg-rs` from
+  its `pico` branch at a revision that uses the same `bls12_381` as the SDK.
   All four curve crates pin `pico-patch-libs` from dev. The revisions used by `k256` and `p256`
   support double-scalar multiplication. The revisions used by `bls12_381` and `substrate-bn`
   support fd 18 and fd 19, respectively. The library's `read_vec` calls `syscall_hint_read_new`,

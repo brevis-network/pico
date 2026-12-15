@@ -147,7 +147,7 @@ digests with `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test se
   `elliptic-curves`, `hashes` and `tiny-keccak`. Keep `k256` and `p256` at the same commit of
   `elliptic-curves`. Likewise, move the `sha2` and `sha3` revisions from `hashes` together.
   The branch identifies where to look for updates. Cargo resolves the explicit `rev`.
-  The benchmark workspace still pins `kzg-rs` from `pico-v3.2.1-0.2.8`.
+  The benchmark and patch-test workspaces also pin `kzg-rs` from its `pico` branch.
 - **The `rv64` branch of this repository gets no new changes.** A change to `pico-patch-libs`
   goes to dev, and a crate that needs it moves to a pinned commit of dev.
 - **Before a release is tagged**, for each patched crate: `git diff <its pinned rev>..dev --
