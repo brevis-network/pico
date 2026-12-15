@@ -57,7 +57,6 @@ impl<P> IndexedProof<P> {
 }
 
 // node in proof tree
-#[allow(dead_code)]
 enum ProofNode<P> {
     // proving in process, it includes the sub-proofs which could also be used to retry if any error
     // occurred during proving
@@ -90,19 +89,10 @@ impl<P> fmt::Display for ProofNode<P> {
     }
 }
 
-#[allow(dead_code)]
 impl<P> ProofNode<P> {
     fn init() -> Self {
         // init and wait for generating the convert proof
         Self::InProgress(vec![])
-    }
-
-    fn is_in_progress(&self) -> bool {
-        matches!(self, Self::InProgress(_))
-    }
-
-    fn is_proved(&self) -> bool {
-        matches!(self, Self::Proved(_))
     }
 
     fn proof(&self) -> Option<IndexedProof<P>> {

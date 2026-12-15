@@ -5422,7 +5422,7 @@ fn run_pipeline(
             )
         };
         // What ends the run if this lane panics is the process-wide panic hook in
-        // `bin/mle_single_node.rs`: it prints and exits, so the first panic is also the last line.
+        // `bin/single_node_startup.rs`. It prints the panic and exits immediately.
         //
         // The hook is load-bearing rather than a nicety, because the topology would report this
         // death in the wrong voice. This lane holds the only receivers for its card's convert and

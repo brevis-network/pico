@@ -10,6 +10,7 @@ use pico_vm::{
 };
 
 pub mod bench;
+pub mod pipeline_bench;
 pub mod validate;
 
 pub use bench::{
