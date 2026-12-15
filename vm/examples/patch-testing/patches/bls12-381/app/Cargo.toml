@@ -9,7 +9,7 @@ categories = { workspace = true }
 
 [dependencies]
 pico-sdk = { workspace = true }
-bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9b565a643e7fffd199e88b6b0537a9094da" } # pico-v3.2.1
+bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9b565a643e7fffd199e88b6b0537a9094da" } # pico branch
 # `Gt::generator`, which the `Group` trait provides.
 group = { version = "0.13", default-features = false }
 # Its build script writes the trusted setup for the zkVM's representation of a field element, which

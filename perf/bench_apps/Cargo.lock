@@ -2148,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=3adeec452daa6aecd247bd07c7494740b9af3fa6#3adeec452daa6aecd247bd07c7494740b9af3fa6"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
@@ -2476,7 +2476,7 @@ checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5#282fb6ab74756d002a22c11d65b9847cf52da7c5"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
@@ -2842,8 +2842,8 @@ dependencies = [
 
 [[package]]
 name = "primeorder"
-version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=282fb6ab74756d002a22c11d65b9847cf52da7c5#282fb6ab74756d002a22c11d65b9847cf52da7c5"
+version = "0.13.6"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "elliptic-curve",
 ]
@@ -4145,7 +4145,7 @@ dependencies = [
 [[package]]
 name = "sha2"
 version = "0.10.9"
-source = "git+https://github.com/brevis-network/hashes.git?rev=b0144c6cffccf93c019089d8998a8889ea516e7b#b0144c6cffccf93c019089d8998a8889ea516e7b"
+source = "git+https://github.com/brevis-network/hashes.git?rev=fab87605a85bddf65229fdd414c5201367b583ff#fab87605a85bddf65229fdd414c5201367b583ff"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -4155,7 +4155,7 @@ dependencies = [
 [[package]]
 name = "sha3"
 version = "0.10.8"
-source = "git+https://github.com/brevis-network/hashes.git?rev=feaa4594f83704b797e8ec8eb476f2918da556b8#feaa4594f83704b797e8ec8eb476f2918da556b8"
+source = "git+https://github.com/brevis-network/hashes.git?rev=fab87605a85bddf65229fdd414c5201367b583ff#fab87605a85bddf65229fdd414c5201367b583ff"
 dependencies = [
  "digest 0.10.7",
  "keccak",
