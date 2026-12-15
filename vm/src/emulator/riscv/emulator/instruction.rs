@@ -7,26 +7,6 @@ use crate::{
 use tracing::debug;
 
 impl RiscvEmulator {
-    #[inline(always)]
-    fn w_alu_rr(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
-        if !instruction.imm_c {
-            let (rd, rs1, rs2) = instruction.r_type();
-            let c = self.rr(rs2, MemoryAccessPosition::C);
-            let b = self.rr(rs1, MemoryAccessPosition::B);
-            (rd, b, c)
-        } else if !instruction.imm_b {
-            let (rd, rs1, imm) = instruction.i_type();
-            (rd, self.rr(rs1, MemoryAccessPosition::B), imm)
-        } else {
-            debug_assert!(instruction.imm_b && instruction.imm_c);
-            (
-                Register::from_u8(instruction.op_a),
-                instruction.op_b,
-                instruction.op_c,
-            )
-        }
-    }
-
     /// Emulate the given instruction over the current state.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn emulate_instruction(
@@ -41,14 +21,9 @@ impl RiscvEmulator {
         let (a, b, c): (u64, u64, u64);
         let (addr, memory_read_value): (u64, u64);
         let mut memory_store_value: Option<u64> = None;
-        let mut compat_cpu_event_a_u64: Option<u64> = None;
-        let mut compat_cpu_event_b_u64: Option<u64> = None;
-        let mut compat_cpu_event_c_u64: Option<u64> = None;
 
         self.mode.init_memory_access(&mut self.sink);
 
-        // TODO(rv64im-3r7): remove u64::from ALU payload bridges after canonical ALU operand/result
-        // paths are u64 end-to-end (alu_rr/alu result locals no longer u32-compat).
         match instruction.opcode {
             // Arithmetic instructions.
             Opcode::ADD => {
@@ -582,234 +557,164 @@ impl RiscvEmulator {
                 );
             }
             Opcode::ADDW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (b as i32).wrapping_add(c as i32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (b as i32).wrapping_add(c as i32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::SUBW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (b as i32).wrapping_sub(c as i32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (b as i32).wrapping_sub(c as i32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::SLLW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = ((b as u32).wrapping_shl((c & 0x1f) as u32) as i32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = ((b as u32).wrapping_shl((c & 0x1f) as u32) as i32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::SRLW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (((b as u32) >> ((c & 0x1f) as u32)) as i32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (((b as u32) >> ((c & 0x1f) as u32)) as i32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::SRAW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (b as i32).wrapping_shr((c & 0x1f) as u32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (b as i32).wrapping_shr((c & 0x1f) as u32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::MULW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (b as i32).wrapping_mul(c as i32) as i64 as u64;
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (b as i32).wrapping_mul(c as i32) as i64 as u64;
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::DIVW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = if c as i32 == 0 {
+                (rd, b, c) = self.alu_rr(instruction);
+                a = if c as i32 == 0 {
                     u64::MAX
                 } else {
                     (b as i32).wrapping_div(c as i32) as i64 as u64
                 };
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::DIVUW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = (b as u32)
+                (rd, b, c) = self.alu_rr(instruction);
+                a = (b as u32)
                     .checked_div(c as u32)
                     .map_or(u64::MAX, |quotient| quotient as i32 as i64 as u64);
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::REMW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = if c as i32 == 0 {
+                (rd, b, c) = self.alu_rr(instruction);
+                a = if c as i32 == 0 {
                     (b as i32) as i64 as u64
                 } else {
                     (b as i32).wrapping_rem(c as i32) as i64 as u64
                 };
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
                 );
             }
             Opcode::REMUW => {
-                let (rd_tmp, compat_b_u64, compat_c_u64) = self.w_alu_rr(instruction);
-                rd = rd_tmp;
-                b = compat_b_u64;
-                c = compat_c_u64;
-                let result = if c as u32 == 0 {
+                (rd, b, c) = self.alu_rr(instruction);
+                a = if c as u32 == 0 {
                     (b as i32) as i64 as u64
                 } else {
                     ((b as u32 % c as u32) as i32) as i64 as u64
                 };
-                a = result;
-                compat_cpu_event_a_u64 = Some(result);
-                compat_cpu_event_b_u64 = Some(compat_b_u64);
-                compat_cpu_event_c_u64 = Some(compat_c_u64);
-                self.rw(rd, result);
+                self.alu_rw(rd, a);
                 self.mode.emit_alu(
                     instruction.op_a,
                     self.state.clk,
-                    result,
-                    compat_b_u64,
-                    compat_c_u64,
+                    a,
+                    b,
+                    c,
                     instruction.opcode,
                     instruction.imm_c,
                     &mut self.sink,
@@ -822,10 +727,6 @@ impl RiscvEmulator {
             }
         }
 
-        let compat_cpu_event_a_u64 = compat_cpu_event_a_u64.unwrap_or(a);
-        let compat_cpu_event_b_u64 = compat_cpu_event_b_u64.unwrap_or(b);
-        let compat_cpu_event_c_u64 = compat_cpu_event_c_u64.unwrap_or(c);
-
         // Emit the CPU event for this cycle.
         self.mode.emit_cpu(
             self.chunk(),
@@ -833,9 +734,9 @@ impl RiscvEmulator {
             self.state.pc,
             next_pc,
             exit_code,
-            compat_cpu_event_a_u64,
-            compat_cpu_event_b_u64,
-            compat_cpu_event_c_u64,
+            a,
+            b,
+            c,
             *instruction,
             memory_store_value,
             &mut self.sink,
