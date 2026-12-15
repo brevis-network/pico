@@ -143,26 +143,6 @@ unsafe extern "C" {
         stream: cudaStream_t,
     ) -> Error;
 
-    pub fn cuda_edwards_add_ed25519_generate_extra_record_and_main(
-        d_events: *const c_void,
-        num_events: usize,
-        d_trace: *mut c_void,
-        num_rows: usize,
-        num_cols: usize,
-        byte_trace: *mut c_void,
-        stream: cudaStream_t,
-    ) -> Error;
-
-    pub fn cuda_edwards_decompress_generate_extra_record_and_main(
-        d_events: *const c_void,
-        num_events: usize,
-        d_trace: *mut c_void,
-        num_rows: usize,
-        num_cols: usize,
-        byte_trace: *mut c_void,
-        stream: cudaStream_t,
-    ) -> Error;
-
     pub fn cuda_alu_base_generate_preprocessed(
         d_events: *const c_void,
         event_size: usize,
@@ -578,18 +558,6 @@ unsafe extern "C" {
         // Matches `enum class SyscallChunkKind : uint8_t` on the device side. Declaring this
         // usize made the two sides disagree on the parameter's width.
         chunk_kind: u8,
-        d_byte_trace: *mut c_void,
-    ) -> Error;
-
-    pub fn cuda_precompile_poseidon2_generate_extra_record_and_main(
-        num_cols: usize,
-        event_size: usize,
-        trace_size: usize,
-        d_events: *const c_void,
-        d_trace: *mut c_void,
-        d_dummy_row: *const c_void,
-        d_round_constants: *const c_void,
-        stream: cudaStream_t,
         d_byte_trace: *mut c_void,
     ) -> Error;
 

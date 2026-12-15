@@ -488,13 +488,8 @@ impl<F: PrimeField32, E: EdwardsParameters> ChipBehavior<F> for EdDecompressChip
 
 #[cfg(feature = "cuda")]
 impl<F: PrimeField32, E: EdwardsParameters> GpuChipBehavior<F> for EdDecompressChip<F, E> {
-    /// The GPU prover generates this trace on the host.
-    ///
-    /// `cuda_edwards_decompress_generate_extra_record_and_main` is stale: its kernel writes the
-    /// columns this chip had before its RV64 port (32-bit memory words, no address gadgets, no
-    /// `neg_x_range`), so it cannot fill these and is not called. `generate_main` pushes exactly
-    /// the byte lookups `extra_record` would, so its output record is the one source of them;
-    /// they are added to the device byte table here because no kernel puts them there.
+    /// Builds the trace on the host. The output record from `generate_main` supplies
+    /// the byte lookups to add to the device table.
     fn gpu_generate_extra_record_and_main(
         &self,
         _device_id: usize,
