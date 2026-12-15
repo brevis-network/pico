@@ -27,7 +27,6 @@ pub fn load_stdin_builder_from_file<P: AsRef<Path>>(
     Ok(builder)
 }
 
-// Helper: build file paths (adjust names to match your existing files)
 pub fn agg_builder_path(block: u64, gas_threshold: u64) -> String {
     // perf/bench_data/block23043570/gas7000000/final_aggregator_stdin_builder.bin
     format!(
@@ -36,12 +35,6 @@ pub fn agg_builder_path(block: u64, gas_threshold: u64) -> String {
     )
 }
 
-pub fn agg_file_path(block: u64, gas_threshold: u64, base: &str) -> String {
-    format!(
-        "./perf/bench_data/block{b}/gas{gas_threshold}/{base}.bin",
-        b = block
-    )
-}
 pub fn subblock_builder_path(block: u64, gas_threshold: u64, idx: usize) -> String {
     format!(
         "./perf/bench_data/block{}/gas{}/subblock_stdin_builder_{}.bin",
@@ -88,9 +81,6 @@ pub fn build_stdin(input: &ProgramInput) -> anyhow::Result<(u64, EmulatorStdin)>
             stdin_builder.finalize()
         }
 
-        // Subblock: always load from the corresponding file
-        // If your enum variant already carries `deferred_index`, use it.
-        // If not, fallback to env var as before.
         ProgramInput::Subblock { block: b, .. } => {
             block = *b;
             let gas_threshold = env_usize("GAS_THRESHOLD").unwrap();

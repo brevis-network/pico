@@ -1,9 +1,7 @@
 use super::BlockNum;
 use crate::ProvingRequest;
-use std::{error::Error, fs};
 
-/// Where the aggregator flows expect the RISC-V vk digest on disk (was
-/// `coordinator::emulator::VK_DIGEST_PATH` before the FRI coordinator was removed).
+/// The aggregator replaces the VK digest in its input with this local copy.
 pub const VK_DIGEST_PATH: &str = "./perf/bench_data/vk_digest.bin";
 
 #[derive(Debug, Clone)]
@@ -25,8 +23,6 @@ pub enum ProgramInput {
     },
     Subblock {
         block: BlockNum,
-        // Note: currently, deferred_index is handled by env
-        // deferred_index: usize,
     },
     AggregatorRaw {
         block: u64,
@@ -40,42 +36,7 @@ pub enum ProgramInput {
         builder_bytes: Vec<u8>, // bincode of the stdin builder
     },
 }
-// AggregationInput is the same struct in rsp-subblock
-// Note: same version of reth_primitives & revm_primitives
-use crate::{common::parse::env_usize, io::stdins::agg_file_path};
-use serde::de::DeserializeOwned;
 
-#[inline]
-pub fn load_bin<T: DeserializeOwned>(path: &str) -> Result<T, Box<dyn Error>> {
-    let bytes = fs::read(path)?;
-    Ok(bincode::deserialize::<T>(&bytes)?)
-}
-
-// allow: domain-complex signature — tuple reflects prover data-flow structure
-#[allow(clippy::type_complexity)]
-pub fn load_agg_tuple_with_suffix(
-    block_num: BlockNum,
-) -> Result<(Vec<Vec<u8>>, [u32; 8]), Box<dyn Error>> {
-    let gas_threshold = env_usize("GAS_THRESHOLD").unwrap();
-    let pvs_path = agg_file_path(block_num, gas_threshold as u64, "public_values");
-
-    let pvs: Vec<Vec<u8>> = load_bin(&pvs_path)?;
-    let vk_digest: [u32; 8] = load_bin(VK_DIGEST_PATH)?;
-
-    Ok((pvs, vk_digest))
-}
-
-fn aggregator_data_dir(block: &str) -> String {
-    let root =
-        std::env::var("AGGREGATOR_DATA_ROOT").unwrap_or_else(|_| "./perf/bench_data".to_string());
-    format!("{}/{}", root, block)
-}
-
-pub fn agg_file(base: &str, block: &str) -> String {
-    format!("{}/{}.bin", aggregator_data_dir(block), base)
-}
-
-// convert from ethproofs request
 impl From<ProvingRequest> for ProgramInput {
     fn from(req: ProvingRequest) -> Self {
         let block = req.block_number;

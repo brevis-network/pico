@@ -162,7 +162,7 @@ pub struct GlobalScheduler<P: Clone + Send + Sync> {
     next_waiter_id: AtomicU64,
 
     /// Set of chunk indices that have been proven.
-    /// Sent to consumers via gRPC so they can clean up RecordStore entries.
+    /// Dispatchers use these indices to release prepared chunks proven by their peer.
     proven_chunks: Mutex<BTreeSet<usize>>,
 
     /// No-combine mode: chunk proofs are terminal — no combine tasks are generated and completion
@@ -657,11 +657,8 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
     ///   - `AcquireResult::Complete`          — block fully proven (woken with `completed=true`)
     ///   - `AcquireResult::WaitForMore`       — woken by `scheduler.reset()` (i.e. `completed=false`)
     ///
-    /// Note: `WaitForMore` is an *invariant-violation signal*, not a normal retry path.
-    /// In a correctly behaving system no caller should ever observe it: the upper
-    /// layers (`acquire_task_unified_async` on Primary, `SchedulerService::acquire_task`
-    /// on the gRPC server that serves Secondary) both `panic!` if they receive it.
-    /// See those call sites for details.
+    /// A waiter still present at reset indicates a sequencing error. The local MLE
+    /// dispatcher retries on `WaitForMore`, while the gRPC service treats it as fatal.
     pub async fn acquire_task_async(&self, worker_id: &str) -> AcquireResult<P> {
         // First, try to acquire a task synchronously
         match self.acquire_task(worker_id) {
@@ -750,19 +747,6 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
                     //   (b) `wake_all_waiters_complete()` from `scheduler.reset()` during a
                     //       block-to-block transition. `reset()` clears `completed` to `false`
                     //       *before* the wake, so we observe `completed = false`.
-                    //
-                    // Case (b) — `WaitForMore` — is an invariant-violation signal, NOT a
-                    // normal retry path. Under correct sequencing no waiter should ever
-                    // remain in the queue at reset time:
-                    //   * Primary workers are gated by `acquire_task_unified_async`'s
-                    //     `if scheduler.is_complete() return Complete` fast-path, which
-                    //     fires as soon as `report_proof` flips `completed = true`.
-                    //   * Secondary requests are gated by `SchedulerService::acquire_task`'s
-                    //     `is_complete_for_block` / `is_complete()` pre-checks.
-                    // Both upper layers therefore `panic!` on receiving `WaitForMore`,
-                    // turning the broken invariant into an immediately observable crash
-                    // rather than letting a `reset()` wake be silently mis-reported as
-                    // block completion.
                     if self.completed.load(Ordering::SeqCst) {
                         AcquireResult::Complete
                     } else {
@@ -800,8 +784,7 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
         if self.is_aborted() {
             return None;
         }
-        // No-combine mode: chunk proofs are terminal. Retain the proof as a standalone leaf,
-        // count it, and complete when all chunks are proven — never generate combine tasks.
+        // In no-combine mode only the terminal chunk count matters.
         if self.no_combine.load(Ordering::SeqCst) {
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
             if proof.start_chunk == proof.end_chunk {
@@ -846,17 +829,7 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
             self.proven_chunks.lock().insert(proof.start_chunk);
         }
 
-        // Insert into global proof tree
-        // The common ProofTree::set_proof returns Option<Vec<IndexedProof>> if a combine is possible
-        // The index for set_proof should be the chunk index.
-        // For combined proofs, we can use start_chunk as the index, similar to GlobalProofTree logic.
-        // However, common ProofTree expects keys to match.
-        // Let's rely on set_proof's logic: it checks adjacent nodes.
-        // Note: set_proof(index, proof) inserts at index.
-        // For single chunk, index = chunk_idx.
-        // For combined chunk, we use start_chunk as index?
-        // Let's verify common::proof_tree logic. It deletes sibling and re-inserts merged node.
-
+        // Each node is indexed by the first chunk its proof covers.
         let proofs_to_combine = self
             .proof_tree
             .lock()
@@ -878,8 +851,7 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
                     combine_task.right.end_chunk
                 );
 
-                // Single source of truth: dispatch to a waiter or queue.
-                // Upper layers (SchedulerService, GatewayHandler) no longer call queue_combine_task
+                // Dispatch here so the service can report the result without requeuing it.
                 self.dispatch_or_enqueue(SchedulerTask::Combine(combine_task.clone()));
 
                 return Some(combine_task);
@@ -889,8 +861,6 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
         // With a prefix, a collapse onto the node over every chunk makes the join due.
         self.try_issue_join();
 
-        // Check completion immediately if no new task was generated (or if we fell through)
-        // This ensures GatewayHandler detects completion in the same tick
         self.complete_if_done("report_proof");
 
         None
@@ -1072,7 +1042,7 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
 
     /// Wake all waiters by dropping their senders.
     /// Completed waiters will observe `AcquireResult::Complete`; reset / cleanup
-    /// paths will observe `AcquireResult::WaitForMore` and retry.
+    /// paths will observe `AcquireResult::WaitForMore`.
     fn wake_all_waiters_complete(&self) {
         let mut waiters = self.waiters.lock();
         let count = waiters.len();
@@ -1203,7 +1173,7 @@ impl<P: Clone + Send + Sync + 'static> GlobalScheduler<P> {
     }
 
     /// Get the set of chunk indices that have been proven.
-    /// Sent to consumers via gRPC so they can clean up RecordStore entries.
+    /// Dispatchers use these indices to release prepared chunks proven by their peer.
     pub fn get_proven_chunks(&self) -> Vec<usize> {
         self.proven_chunks.lock().iter().copied().collect()
     }

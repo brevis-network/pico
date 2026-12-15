@@ -60,8 +60,7 @@ message AcquireTaskResponse {
     CompleteTask complete_task = 4;
   }
   // Set of chunk indices that have been proven globally.
-  // Consumers use this to clean up RecordStore entries for chunks
-  // that have already been consumed and proven by some machine.
+  // The receiving dispatcher can release the matching prepared chunks.
   repeated uint64 proven_chunks = 5;
 }
 

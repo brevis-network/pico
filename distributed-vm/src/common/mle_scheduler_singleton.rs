@@ -1,15 +1,6 @@
-//! MLE's global scheduler singleton.
-//!
-//! Beside [`super::scheduler_singleton`]'s, not replacing it. `GlobalScheduler<P>` is payload-
-//! generic and so are the gRPC services, but a `static` cannot be generic
-//! without a type-keyed registry — so the singleton is the one layer that genuinely needs a second
-//! instance. FRI's is at `MetaProof<KoalaBearPoseidon2>`; this one is at MLE's [`ProofWithVk`],
-//! which is what cross-machine transfer carries (combine verifies *convert*
-//! proofs, and riscv proofs never enter the scheduler).
-//!
-//! Why MLE needs to be here at all: its dispatcher used to hold a private `Arc<GlobalScheduler<_>>`,
-//! so the scheduler a gRPC server would serve and the one MLE actually scheduled against were two
-//! different objects, and a secondary connecting in would find no work.
+//! The local dispatcher and the gRPC service share one scheduler so a secondary can
+//! acquire the work registered by the primary. They exchange [`ProofWithVk`] payloads
+//! for the combine tree. RISC-V proofs stay on the machine that produced them.
 
 use crate::{
     common::{
@@ -269,9 +260,7 @@ pub fn reset_mle_scheduler() {
     MLE_SCHEDULER.reset();
 }
 
-/// What the MLE dispatcher gets back. Mirrors `UnifiedAcquireResult` but carries MLE's payload, and
-/// keeps `Combine` as the whole `CombineTask` rather than flattening it to two children — the
-/// combine preparer consumes the task, so flattening here would only force it to be rebuilt.
+/// The dispatcher passes combine tasks directly to the combine preparer.
 pub enum MleAcquireResult {
     ChunkProof { chunk_idx: usize },
     Combine(CombineTask<MleSchedulerProof>),
@@ -279,24 +268,12 @@ pub enum MleAcquireResult {
     Complete,
 }
 
-/// Acquire through the mode switch instead of off a private `Arc`, so the same call serves
-/// single-node and (once MLE has a two-machine launch shape) a two-machine secondary.
+/// Acquire locally on the primary or single node, or via gRPC on the secondary.
+/// Alongside the task, return the chunk indices already proven across both machines.
 ///
-/// `SingleNode` and `TwoMachinePrimary` are the local path and behave exactly as the previous
-/// direct `acquire_task_async` did — single-node is unchanged.
-/// Returns the task **and the chunks the scheduler already considers proven**.
-///
-/// The second half is not bookkeeping — it is what keeps a two-machine run alive. Each machine
-/// emulates the whole block and stores every chunk's prepared record, but only proves its share,
-/// and a record's slot goes back only when a worker finishes its chunk and drops the record. So the
-/// records for chunks the OTHER machine proved are never dropped: the slots run out, the take
-/// waits, emulation stalls, registration stops with it, and both machines sit idle until the
-/// scheduler's 300s "system is broken" timeout. Measured on reth-239: stalled at 61 of 122 chunks
-/// against `MLE_HISTORY_SLOTS=64`.
-///
-/// FRI avoids this by feeding the same list to `record_store::send_proven_chunks` on every acquire.
-/// MLE keeps its prepared chunks in its own store, so the caller does the eviction; the list is
-/// returned rather than acted on here so this stays a scheduling function.
+/// Each dispatcher uses the indices to drop prepared records for work its peer finished.
+/// Otherwise those records can exhaust the history slots, blocking emulation and leaving
+/// the scheduler waiting for chunks that cannot be registered.
 pub async fn mle_acquire_task_unified_async(
     worker_id: &str,
     _block_num: u64,
