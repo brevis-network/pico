@@ -19,7 +19,7 @@ pub trait Codec {
 }
 
 // Reserved 4-bit source codes 0..=5. These mirror the CUDA `EntryType` enum
-// (`cuda/include/codec.cuh`) byte-for-byte and must stay in sync with it. `ENTRY_PERMUTATION`
+// (`pico-gpu/src/prover/dag/codec.cuh`) byte-for-byte and must stay in sync with it. `ENTRY_PERMUTATION`
 // and `ENTRY_EXPOSED` are no longer produced (the corresponding `Entry` variants were removed
 // from mle-core), but the code space stays reserved so `ENTRY_CHALLENGE == 4` keeps its wire value —
 // `gkr_input.cu`'s `case ENTRY_CHALLENGE` keys on exactly that byte.

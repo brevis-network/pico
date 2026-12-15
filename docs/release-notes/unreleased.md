@@ -98,19 +98,23 @@ What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next rele
   crates. Every guest's ELF and program vk change; rerun `cargo pico install`.
 - `cargo pico build` warns when the installed `pico` toolchain is not the one `cargo pico install`
   installs, and builds `std` from source when `--rustflags` turn `unaligned-scalar-mem` off.
-- The patched curve crates `pico-sdk` links are pinned on the branches named after this release:
-  `bls12_381` and `substrate-bn` on `pico-v3.2.1`, `k256` on `k256-pico-v3.2.1`, `p256` on
-  `p256-pico-v3.2.1`. `perf/bench_apps` pins `kzg-rs` on `pico-v3.2.1-0.2.8`, where it takes the
-  same `bls12_381`. The four crates take `pico-patch-libs` from commits of dev, no longer from the
-  `rv64` branch: `k256` and `p256` from one that has the double-scalar multiplication below,
-  `bls12_381` from a later one that has fd 18, and `substrate-bn` from one that has fd 19. Their
-  `read_vec` calls `syscall_hint_read_new`, so a guest that names them in its own `[patch]` table
-  needs this `pico-sdk`. `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that
+- The patched curve crates that `pico-sdk` links now use revisions from the forks' `pico`
+  branches. `k256` and `p256` share one `elliptic-curves` revision. The benchmark and patch-test
+  guests also use one `hashes` revision for `sha2` and `sha3`. The benchmark workspace keeps
+  `kzg-rs` on a revision of `pico-v3.2.1-0.2.8` that uses the same `bls12_381` as the SDK.
+  All four curve crates pin `pico-patch-libs` from dev. The revisions used by `k256` and `p256`
+  support double-scalar multiplication. The revisions used by `bls12_381` and `substrate-bn`
+  support fd 18 and fd 19, respectively. The library's `read_vec` calls `syscall_hint_read_new`,
+  so guests that patch in these crates need this `pico-sdk`.
+  `bls12_381` and `substrate-bn` ask the `Fp2` hooks above, so a guest that
   inverts or takes a square root in `Fp2` needs a prover that has them. BN254 pairings use fd 19 to
   get slopes for their affine lines and need a prover with that hook. `k256` asks the hook for the
   split of a scalar, so a guest that verifies or recovers a secp256k1 signature needs a prover
-  that has it. The guest ELFs committed under `perf/bench_data` are not rebuilt for these pins.
+  that has it. Moving a dependency pin does not rebuild the guest ELFs under `perf/bench_data`.
   [Patched crates](../patched-crates.md) has what pins what and how a pin moves.
+- Rebuilt `perf/bench_data/rv64/reth-elf` from RSP `d974546f` with `pico-4e34c34` and the current
+  Pico SDK. RSP keeps its own dependency patches. All 13 witnesses for this ELF produce the same
+  committed bytes as the previous ELF.
 
 ## Fixed
 
