@@ -7,26 +7,6 @@ use crate::{
 use tracing::debug;
 
 impl RiscvEmulator {
-    #[inline(always)]
-    fn w_alu_rr_simple(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
-        if !instruction.imm_c {
-            let (rd, rs1, rs2) = instruction.r_type();
-            let c = self.rr_simple(rs2, MemoryAccessPosition::C);
-            let b = self.rr_simple(rs1, MemoryAccessPosition::B);
-            (rd, b, c)
-        } else if !instruction.imm_b {
-            let (rd, rs1, imm) = instruction.i_type();
-            (rd, self.rr_simple(rs1, MemoryAccessPosition::B), imm)
-        } else {
-            debug_assert!(instruction.imm_b && instruction.imm_c);
-            (
-                Register::from_u8(instruction.op_a),
-                instruction.op_b,
-                instruction.op_c,
-            )
-        }
-    }
-
     /// Emulate the given instruction over the current state.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn emulate_instruction_simple(
@@ -368,68 +348,68 @@ impl RiscvEmulator {
                 self.alu_rw_simple(rd, a);
             }
             Opcode::ADDW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (b as i32).wrapping_add(c as i32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (b as i32).wrapping_add(c as i32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::SUBW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (b as i32).wrapping_sub(c as i32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (b as i32).wrapping_sub(c as i32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::SLLW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = ((b as u32).wrapping_shl((c & 0x1f) as u32) as i32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = ((b as u32).wrapping_shl((c & 0x1f) as u32) as i32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::SRLW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (((b as u32) >> ((c & 0x1f) as u32)) as i32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (((b as u32) >> ((c & 0x1f) as u32)) as i32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::SRAW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (b as i32).wrapping_shr((c & 0x1f) as u32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (b as i32).wrapping_shr((c & 0x1f) as u32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::MULW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (b as i32).wrapping_mul(c as i32) as i64 as u64;
-                self.rw_simple(rd, result);
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (b as i32).wrapping_mul(c as i32) as i64 as u64;
+                self.alu_rw_simple(rd, a);
             }
             Opcode::DIVW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = if c as i32 == 0 {
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = if c as i32 == 0 {
                     u64::MAX
                 } else {
                     (b as i32).wrapping_div(c as i32) as i64 as u64
                 };
-                self.rw_simple(rd, result);
+                self.alu_rw_simple(rd, a);
             }
             Opcode::DIVUW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = (b as u32)
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = (b as u32)
                     .checked_div(c as u32)
                     .map_or(u64::MAX, |quotient| quotient as i32 as i64 as u64);
-                self.rw_simple(rd, result);
+                self.alu_rw_simple(rd, a);
             }
             Opcode::REMW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = if c as i32 == 0 {
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = if c as i32 == 0 {
                     (b as i32) as i64 as u64
                 } else {
                     (b as i32).wrapping_rem(c as i32) as i64 as u64
                 };
-                self.rw_simple(rd, result);
+                self.alu_rw_simple(rd, a);
             }
             Opcode::REMUW => {
-                (rd, b, c) = self.w_alu_rr_simple(instruction);
-                let result = if c as u32 == 0 {
+                (rd, b, c) = self.alu_rr_simple(instruction);
+                a = if c as u32 == 0 {
                     (b as i32) as i64 as u64
                 } else {
                     ((b as u32 % c as u32) as i32) as i64 as u64
                 };
-                self.rw_simple(rd, result);
+                self.alu_rw_simple(rd, a);
             }
 
             // See https://github.com/riscv-non-isa/riscv-asm-manual/blob/main/src/asm-manual.adoc#instruction-aliases
