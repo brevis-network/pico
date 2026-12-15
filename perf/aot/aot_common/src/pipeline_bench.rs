@@ -2,27 +2,12 @@
 
 use crate::{AotOnlyBenchSummary, PipelineBenchSummary};
 
-const DEFAULT_WARMUP_RUNS: usize = 1;
-const DEFAULT_BENCH_RUNS: usize = 5;
 pub const PIPELINE_LABEL: &str = "AOT snapshot pipeline";
 pub const AOT_ONLY_LABEL: &str = "AOT snapshot-main only";
 
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(default)
-}
-
 /// Return the number of warmup runs and timed runs, in that order.
 pub fn run_counts() -> (usize, usize) {
-    let warmup_runs = env_usize("PIPELINE_BENCH_WARMUP_RUNS", DEFAULT_WARMUP_RUNS);
-    let bench_runs = env_usize("PIPELINE_BENCH_RUNS", DEFAULT_BENCH_RUNS);
-    assert!(
-        bench_runs > 0,
-        "PIPELINE_BENCH_RUNS must be greater than zero"
-    );
-    (warmup_runs, bench_runs)
+    crate::bench::run_counts("PIPELINE_BENCH_WARMUP_RUNS", "PIPELINE_BENCH_RUNS")
 }
 
 fn print_run_summary(target: &str, run_idx: usize, summary: &PipelineBenchSummary) {

@@ -46,10 +46,12 @@ fn run_mode(program: Arc<Program>, opts: EmulatorOpts) -> (u64, Vec<u8>, Vec<Emu
 
     let witness = make_witness(program, stdin, opts);
 
-    let (pipeline_reports, total_cycles, pv_stream) =
+    let (mut pipeline_reports, total_cycles, pv_stream) =
         emulate_snapshot_pipeline(&witness, move |_rec, _done| {})
             .expect("emulate_snapshot_pipeline failed");
 
+    // Replay workers finish out of order. Match reports by chunk across the two runs.
+    pipeline_reports.sort_by_key(|report| report.start_chunk);
     (total_cycles, pv_stream, pipeline_reports)
 }
 

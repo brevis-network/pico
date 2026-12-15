@@ -11,6 +11,8 @@ use pico_vm::{
 
 pub mod bench;
 pub mod pipeline_bench;
+#[cfg(feature = "aot")]
+pub mod standalone_bench;
 pub mod validate;
 
 pub use bench::{
