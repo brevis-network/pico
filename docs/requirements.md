@@ -1,7 +1,7 @@
 # Requirements
 
-Pico 3.2 (`v3.2.0`): the default build is the CPU prover, and the `cuda` feature adds the GPU
-prover. For an earlier release, see this page at its tag (`v3.1.1` to `v3.1.6`, `v3.0.0`).
+The default build of Pico 3.3 (`v3.3.0`) is the CPU prover. The `cuda` feature adds the GPU
+prover. For an earlier release, see this page at its tag.
 
 ## Host platform
 
@@ -39,18 +39,18 @@ The default build is the CPU prover and needs none of this.
   that turns `unaligned-scalar-mem` off, or a toolchain without a prebuilt `std`, builds `std` from
   those sources.
 
-Install the CLI and the guest toolchain:
+Once the `v3.3.0` tag is published, install the CLI and the guest toolchain with these commands.
 
 ```bash
 rustup toolchain install nightly-2026-09-27
-cargo +nightly-2026-09-27 install --git https://github.com/brevis-network/pico --tag v3.2.0 --locked pico-cli
+cargo +nightly-2026-09-27 install --git https://github.com/brevis-network/pico --tag v3.3.0 --locked pico-cli
 cargo pico install
 ```
 
-or, from a checkout of the repository at `v3.2.0`, `cargo install --path sdk/cli --locked`.
-`cargo install --list` shows where a CLI came from: one installed with `--tag v3.2.0` shows
-`?tag=v3.2.0`. A CLI installed from `main` before the `v3.2.0` tag reports version 3.2.0 but is
-neither release.
+For a local checkout, run `cargo install --path sdk/cli --locked` and then `cargo pico install`.
+Before the tag exists, set `PICO_SOURCE` to that checkout for `cargo pico lib` and the CLI's AOT
+commands.
+`cargo install --list` shows `?tag=v3.3.0` for a CLI installed from the release tag.
 
 ## Only for the EVM path (`cargo pico prove --evm`)
 
@@ -82,7 +82,7 @@ emulates with up to 16 replay workers, has not been measured on them:
 | fibonacci to the compress proof, one chunk at a time | 16 cores of that server | 6.1 GB | 2 min 17 s |
 | fibonacci to the compress proof, two chunks at a time | 124-core server | 9.4 GB | 1 min 3 s |
 
-The tendermint row and the last two rows are measurements of this version. Each chunk commits
+The tendermint row and the last two rows were measured with Pico 3.2. Each chunk commits
 its cross-chunk events as a table of 2^22 rows at the default stacked height, whatever the
 program: a chunk being proved holds about 2 GB for it, and fibonacci's whole run peaks near
 6 GB with one proof at a time. Left to itself the prover proves up to four chunks at once, and
