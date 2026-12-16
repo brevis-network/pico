@@ -4,11 +4,11 @@
 //! then evaluates on the device.
 //!
 //! The `#[repr(C)]` types below ([`PackedVar`], [`MonomialHeader`], [`LambdaTerm`],
-//! [`InteractionMonomialTerm`]) are a FROZEN binary ABI shared with `cuda/include/monomial.cuh`
+//! [`InteractionMonomialTerm`]) are a FROZEN binary ABI shared with `pico-gpu/src/prover/dag/monomial.cuh`
 //! (see the [`entry_type`] doc for the code table and the intentional hole at `2`). The consumer
 //! chain is `pkey.rs` (host-side expansion via [`ExpandedMonomials::from_dag`] /
 //! [`ExpandedInteractionMonomials::from_symbolic_constraints`], then H2D upload) feeding
-//! `logup_zerocheck/batch_mle_monomial.cu` (the GPU-side evaluation kernels).
+//! `pico-gpu/src/prover/logup_zerocheck/batch_mle_monomial.cu` (the GPU-side evaluation kernels).
 
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ use rustc_hash::FxHashMap;
 /// Entry-type codes packed into the low 4 bits of a [`PackedVar`].
 ///
 /// **FROZEN ABI.** These numeric values are a binary contract shared with the CUDA side —
-/// `cuda/include/monomial.cuh`'s `PackedVar::entry_type()` accessor and the monomial kernels
+/// `pico-gpu/src/prover/dag/monomial.cuh`'s `PackedVar::entry_type()` accessor and the monomial kernels
 /// dispatch on exactly these codes. They must never change without updating both sides in
 /// lockstep (and regenerating any cached keys derived from a monomial layout).
 ///
@@ -45,7 +45,7 @@ pub mod entry_type {
     pub const IS_TRANSITION: u8 = 10;
 }
 
-/// One factor of a monomial, bit-packed exactly as `cuda/include/monomial.cuh` expects:
+/// One factor of a monomial, bit-packed exactly as `pico-gpu/src/prover/dag/monomial.cuh` expects:
 /// bits 0..4 entry type, 4..12 part index, 12..16 row offset, 16..32 column index.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -497,7 +497,7 @@ mod tests {
     // ─────────────────────────── ABI / layout contract ───────────────────────────
 
     /// The `#[repr(C)]` monomial structs are a binary ABI contract with
-    /// `cuda/include/monomial.cuh` — sizes and the `PackedVar` bit packing must match its
+    /// `pico-gpu/src/prover/dag/monomial.cuh` — sizes and the `PackedVar` bit packing must match its
     /// accessors and its `static_assert`s exactly.
     #[test]
     fn packed_types_abi_contract() {
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!((v.0 >> 12) & 0xF, 0xC);
         assert_eq!(v.0 >> 16, 0xBEEF);
 
-        // The frozen entry-type codes (hole at 2) match cuda/include/monomial.cuh.
+        // The frozen entry-type codes (hole at 2) match pico-gpu/src/prover/dag/monomial.cuh.
         assert_eq!(entry_type::PREPROCESSED, 0);
         assert_eq!(entry_type::MAIN, 1);
         assert_eq!(entry_type::PUBLIC, 3);

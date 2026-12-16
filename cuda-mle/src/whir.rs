@@ -29,8 +29,8 @@ use crate::{
 
 /// One unstacked trace, as `whir_algebraic_batch_traces_kernel` needs to see it.
 ///
-/// Field order and types must match `struct BatchingTracePacket` in `cuda/src/whir.cu`; the two new
-/// shift fields are appended so the shared prefix stays put.
+/// Field order and types must match `struct BatchingTracePacket` in `pico-gpu/src/prover/whir.cu`.
+/// Keep the two shift fields at the end to preserve the shared prefix.
 ///
 /// The kernel indexes with shift/mask rather than div/mod (nvcc lowers a runtime 64-bit integer
 /// division to a slow software helper), which is only valid for power-of-two divisors. Rather than

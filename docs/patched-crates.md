@@ -11,7 +11,7 @@ checks for moving one.
 | who | pins | how | where |
 |---|---|---|---|
 | a patched crate that uses `pico-patch-libs` | `pico-patch-libs` | a commit of this repository's dev branch (`rev`) | the crate's `Cargo.toml`, and its `Cargo.lock` where it commits one |
-| this repository | each patched crate | a commit (`rev`) | `sdk/sdk/Cargo.toml` for the crates `pico-sdk` links; `perf/bench_apps/Cargo.toml`; each guest's `Cargo.toml` under `vm/examples/patch-testing/patches/`; and the three lockfiles, `Cargo.lock`, `perf/bench_apps/Cargo.lock` and `vm/examples/patch-testing/Cargo.lock` |
+| this repository | each patched crate | a commit (`rev`) | `sdk/sdk/Cargo.toml` for the crates `pico-sdk` links, `examples/fibonacci/app/Cargo.toml` for `tiny-keccak`, `perf/bench_apps/Cargo.toml`, and each guest's `Cargo.toml` under `vm/examples/patch-testing/patches/`. The tracked lockfiles are `Cargo.lock`, `perf/bench_apps/Cargo.lock` and `vm/examples/patch-testing/Cargo.lock` |
 | `kzg-rs` | `bls12_381` | a commit (`rev`), in its dependencies and its build dependencies | `kzg-rs`'s `Cargo.toml` and `Cargo.lock` |
 | `k256` | the patched `ecdsa`, in the `signatures` repository | a branch, `patch-v1.1.0-rv64`: the commit is the one in the guest's lockfile | `k256`'s `Cargo.toml` |
 | a guest outside this repository | `pico-sdk`, and through it the crates the SDK links | its own lockfile | the guest's repository. A patched crate the guest uses directly is named in the guest's own `[patch.crates-io]` table, as in `perf/bench_apps/Cargo.toml` |
@@ -32,8 +32,9 @@ Two patched crates depend on another one. `kzg-rs` pins `bls12_381`: when `bls12
 `bls12_381`. Otherwise a guest that uses both links two different `bls12_381`. `k256` takes its
 `ecdsa` from a branch, so that one follows the guest's lockfile.
 
-A guest outside those two workspaces therefore links several copies of `pico-patch-libs`: the one
-`pico-sdk` depends on, and one for each commit the patched crates pin.
+A guest without a patch to a single copy of `pico-patch-libs` can link several copies: the one
+`pico-sdk` depends on and one for each distinct revision the patched crates pin. External guests
+can also override the library source in their workspace.
 
 ## What has to agree
 
@@ -129,9 +130,9 @@ Here, after the pin of a crate moved:
 - An entry in `docs/release-notes/unreleased.md` when the move changes which prover or SDK a guest
   needs.
 
-The guest ELFs committed under `perf/bench_data` are not rebuilt by a pin move, so the tests that
-run them keep running the old crates. Rebuilding them is a step of its own, and rewrites the
-digests: `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test serial_checks`.
+Rebuild the checked-in guest ELFs separately when testing a pin change with those guests. For an
+ELF in the [record-parity guest list](../vm/tests/common/record_parity.rs), regenerate the recorded
+digests with `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test serial_checks`.
 
 ## Conventions
 
@@ -142,12 +143,11 @@ digests: `RECORD_DIGESTS_REWRITE=1 cargo test --release -p pico-vm --test serial
 - **A new pin of a patched crate here is by `rev`**, not by branch: with a branch, the commit is
   whatever the lockfile holds. Two older pins by branch are left, `crypto-bigint` in the
   coprocessor guest and `sha2` in `examples/aggregator`.
-- **Branch names in the patched crates' repositories.** A branch is named after the Pico release
-  its crate needs at least, prover and SDK: `pico-vX.Y.Z`. A change that needs a newer Pico opens
-  the next branch; one that does not goes onto the current branch. `elliptic-curves` holds `k256`
-  and `p256` on separate branches, `k256-pico-vX.Y.Z` and `p256-pico-vX.Y.Z`. `kzg-rs`, whose
-  branches carry its own version, appends it: `pico-vX.Y.Z-0.2.8`. Older branches keep their
-  names.
+- **Choose a revision from the fork's `pico` branch** for `bls12_381`, `bn`, `curve25519-dalek-ng`,
+  `elliptic-curves`, `hashes` and `tiny-keccak`. Keep `k256` and `p256` at the same commit of
+  `elliptic-curves`. Likewise, move the `sha2` and `sha3` revisions from `hashes` together.
+  The branch identifies where to look for updates. Cargo resolves the explicit `rev`.
+  The benchmark and patch-test workspaces also pin `kzg-rs` from its `pico` branch.
 - **The `rv64` branch of this repository gets no new changes.** A change to `pico-patch-libs`
   goes to dev, and a crate that needs it moves to a pinned commit of dev.
 - **Before a release is tagged**, for each patched crate: `git diff <its pinned rev>..dev --
