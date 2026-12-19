@@ -6,7 +6,7 @@ use super::{
 use crate::{
     chips::trace::TraceData,
     instances::preparer::{gpu_add_host_byte_lookups, PreallocatedGpuMemory, PreparedGpuEvents},
-    machine::chip::GpuChipBehavior,
+    machine::chip::{GpuChipBehavior, HostTrace},
 };
 use crate::{
     chips::{
@@ -16,7 +16,7 @@ use crate::{
             riscv_memory::event::MemoryRecordEnum,
         },
         ffi::FfiOption,
-        utils::next_power_of_two,
+        utils::{next_power_of_two, zeroed_host_trace},
     },
     compiler::{
         riscv::{opcode::Opcode, program::Program},
@@ -53,7 +53,7 @@ impl<F: PrimeField32> ChipBehavior<F> for MemoryUnalignedChip<F> {
             "{} misaligned loads and stores do not fit the shape's {rows} rows",
             steps.len()
         );
-        let mut values = vec![F::ZERO; rows * NUM_MEMORY_UNALIGNED_COLS];
+        let mut values = zeroed_host_trace(rows * NUM_MEMORY_UNALIGNED_COLS);
         let code = input.program.code();
         values[..steps.len() * NUM_MEMORY_UNALIGNED_COLS]
             .pico_chunks_mut(NUM_MEMORY_UNALIGNED_COLS)
@@ -113,14 +113,27 @@ impl<F: PrimeField32> GpuChipBehavior<F> for MemoryUnalignedChip<F> {
         _prepared_gpu_events: &PreparedGpuEvents,
         preallocated_gpu_memory: &mut PreallocatedGpuMemory,
     ) -> TraceData<'_, F> {
-        let mut extra = EmulationRecord::default();
-        self.extra_record(input, &mut extra);
-        gpu_add_host_byte_lookups(
-            std::mem::take(&mut extra.byte_lookups),
-            preallocated_gpu_memory,
-        )
-        .expect("memory unaligned: adding the byte lookups to the device table failed");
-        TraceData::Cpu(self.generate_main(input, &mut EmulationRecord::default()))
+        let (trace, lookups) = self
+            .host_trace(input)
+            .expect("MemoryUnaligned is traced on the host");
+        gpu_add_host_byte_lookups(lookups, preallocated_gpu_memory)
+            .expect("memory unaligned: adding the byte lookups to the device table failed");
+        TraceData::Cpu(trace)
+    }
+
+    /// The lookups and the trace are two passes over the record; they run side by side.
+    fn host_trace(&self, input: &Self::Record) -> Option<HostTrace<F>> {
+        let (lookups, trace) = crate::iter::join(
+            || {
+                let mut extra = EmulationRecord::default();
+                self.extra_record(input, &mut extra);
+                std::mem::take(&mut extra.byte_lookups)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            },
+            || self.generate_main(input, &mut EmulationRecord::default()),
+        );
+        Some((trace, lookups))
     }
 }
 

@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use substrate_bn::{pairing_batch, AffineG1, AffineG2, Fq, Fq2, Fr, Gt, G1, G2};
+use substrate_bn::{pairing_check, AffineG1, AffineG2, Fq, Fq2, Fr, G1, G2};
 
 use super::{arg, is_zero, items, out, Bn254PairingPair, ZkvmStatus, ZKVM_EFAIL, ZKVM_EOK};
 
@@ -82,7 +82,9 @@ pub unsafe extern "C" fn zkvm_bn254_pairing(
             terms.push((Into::<G1>::into(g1), Into::<G2>::into(g2)));
         }
     }
-    verified.write(pairing_batch(&terms) == Gt::one());
+    // Whether the product is 1 is all that is asked, and the crate answers that from a witness
+    // of the host's where there is one, without the final exponentiation.
+    verified.write(pairing_check(&terms));
     ZKVM_EOK
 }
 

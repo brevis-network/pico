@@ -1818,11 +1818,16 @@ mod tests {
     #[test]
     fn reth_codegen_preserves_decoded_instruction_stream_around_31ce10() {
         let program = load_reth_program();
-        let pc = 0x0031ce10_u64;
+        let leaders = BlockAnalyzer::new(&program).analyze();
+        // The first instruction from 0x31ce10 on that no jump targets, so it sits inside a block
+        // whatever the reth ELF's layout.
+        let pc = (0x0031ce10_u64..)
+            .step_by(4)
+            .find(|pc| !leaders.contains(pc))
+            .expect("an instruction that is not a block leader");
         let idx = ((pc - program.pc_base) / 4) as usize;
         let inst = &program.instructions[idx];
 
-        let leaders = BlockAnalyzer::new(&program).analyze();
         let (translated, _, _, _) = InstructionTranslator::new().translate(pc, inst, &leaders);
         let translated = translated.to_string();
         assert!(

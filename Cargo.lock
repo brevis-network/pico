@@ -802,7 +802,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=7cc32a581a69b044e2d02ae8b7c71937ba552837#7cc32a581a69b044e2d02ae8b7c71937ba552837"
+source = "git+https://github.com/brevis-network/bls12_381?rev=b334d9b565a643e7fffd199e88b6b0537a9094da#b334d9b565a643e7fffd199e88b6b0537a9094da"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -810,7 +810,7 @@ dependencies = [
  "group 0.13.0",
  "hex",
  "pairing 0.23.0",
- "pico-patch-libs 1.2.2",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=1880a7c3dbcd23d6b6d2c815128adf404e0fc24d)",
  "rand_core 0.6.4",
  "subtle",
 ]
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "cuda-mle"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bytesize",
  "cc",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "distributed-vm"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1918,7 +1918,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "field-ffi"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "p3-field",
  "p3-koala-bear",
@@ -2834,14 +2834,14 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=d0c56392e728fd0df321820fb0cb495272d38673#d0c56392e728fd0df321820fb0cb495272d38673"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
  "elliptic-curve",
  "getrandom 0.2.17",
  "hex",
- "pico-patch-libs 1.2.2",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=7f3fa7ee379599810fdcd3966d9b3df70e3802c5)",
  "sha2",
 ]
 
@@ -3286,21 +3286,21 @@ checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
- "primeorder 0.13.6",
+ "primeorder 0.13.6 (registry+https://github.com/rust-lang/crates.io-index)",
  "sha2",
 ]
 
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
  "getrandom 0.2.17",
  "hex",
- "pico-patch-libs 1.2.2",
- "primeorder 0.13.1",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=7f3fa7ee379599810fdcd3966d9b3df70e3802c5)",
+ "primeorder 0.13.6 (git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d)",
  "sha2",
 ]
 
@@ -3680,11 +3680,11 @@ dependencies = [
 
 [[package]]
 name = "pico-aot-pure"
-version = "3.2.0"
+version = "3.3.0"
 
 [[package]]
 name = "pico-aot-runtime"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "ark-bls12-381",
  "ark-bn254",
@@ -3694,6 +3694,7 @@ dependencies = [
  "halo2curves",
  "hashbrown 0.14.5",
  "hybrid-array 0.2.3",
+ "libloading",
  "log",
  "num",
  "p256 0.13.2 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -3703,12 +3704,13 @@ dependencies = [
  "pico-aot-pure",
  "pico-vm",
  "tiny-keccak",
+ "tracing",
  "typenum",
 ]
 
 [[package]]
 name = "pico-cli"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "cargo_metadata",
@@ -3737,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "pico-derive"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -3746,11 +3748,11 @@ dependencies = [
 [[package]]
 name = "pico-gpu"
 version = "0.1.11"
-source = "git+https://github.com/brevis-network/pico-gpu.git?rev=ac963aff5d26d72de0b80b7e09705dc18e2500e9#ac963aff5d26d72de0b80b7e09705dc18e2500e9"
+source = "git+https://github.com/brevis-network/pico-gpu.git?rev=4f1cdfb3c6deb190ee8b70e0379df712dd4c0d7c#4f1cdfb3c6deb190ee8b70e0379df712dd4c0d7c"
 
 [[package]]
 name = "pico-gpu-api"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "cudart-sys",
  "pico-gpu",
@@ -3760,7 +3762,7 @@ dependencies = [
 
 [[package]]
 name = "pico-mle-core"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bincode",
  "cfg-if",
@@ -3798,7 +3800,7 @@ dependencies = [
 
 [[package]]
 name = "pico-mle-cpu"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "cfg-if",
  "derive-new",
@@ -3818,8 +3820,18 @@ dependencies = [
 
 [[package]]
 name = "pico-patch-libs"
-version = "1.2.2"
-source = "git+https://github.com/brevis-network/pico.git?branch=rv64#dfc438f1e2708f183c117fbf9a40fb041880a3bd"
+version = "3.3.0"
+dependencies = [
+ "bincode",
+ "elliptic-curve",
+ "num-bigint",
+ "serde",
+]
+
+[[package]]
+name = "pico-patch-libs"
+version = "3.2.0"
+source = "git+https://github.com/brevis-network/pico?rev=1880a7c3dbcd23d6b6d2c815128adf404e0fc24d#1880a7c3dbcd23d6b6d2c815128adf404e0fc24d"
 dependencies = [
  "bincode",
  "elliptic-curve",
@@ -3829,6 +3841,17 @@ dependencies = [
 [[package]]
 name = "pico-patch-libs"
 version = "3.2.0"
+source = "git+https://github.com/brevis-network/pico?rev=7f3fa7ee379599810fdcd3966d9b3df70e3802c5#7f3fa7ee379599810fdcd3966d9b3df70e3802c5"
+dependencies = [
+ "bincode",
+ "elliptic-curve",
+ "serde",
+]
+
+[[package]]
+name = "pico-patch-libs"
+version = "3.2.0"
+source = "git+https://github.com/brevis-network/pico?rev=84cf2fd975a502f7edc24cb58b315e3fc7e0da7e#84cf2fd975a502f7edc24cb58b315e3fc7e0da7e"
 dependencies = [
  "bincode",
  "elliptic-curve",
@@ -3837,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "pico-perf"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -3848,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "pico-prover"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bincode",
  "distributed-vm",
@@ -3868,7 +3891,7 @@ dependencies = [
 
 [[package]]
 name = "pico-sdk"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
  "aurora-engine-modexp",
@@ -3879,15 +3902,15 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
  "hex",
- "k256 0.13.4 (git+https://github.com/brevis-network/elliptic-curves?rev=d0c56392e728fd0df321820fb0cb495272d38673)",
+ "k256 0.13.4 (git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d)",
  "keccak 0.1.6",
  "lazy_static",
  "libm",
- "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4)",
+ "p256 0.13.2 (git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d)",
  "p3-field",
  "p3-koala-bear",
  "p3-symmetric",
- "pico-patch-libs 3.2.0",
+ "pico-patch-libs 3.3.0",
  "pico-vm",
  "rand 0.10.2",
  "ripemd",
@@ -3902,7 +3925,7 @@ dependencies = [
 
 [[package]]
 name = "pico-verifier"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bincode",
  "p3-air",
@@ -3920,10 +3943,13 @@ dependencies = [
 
 [[package]]
 name = "pico-vm"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "alloy-primitives 1.6.0",
  "anyhow",
+ "ark-bls12-381",
+ "ark-bn254",
+ "ark-ff 0.5.0",
  "arrayref",
  "backtrace",
  "bincode",
@@ -3979,7 +4005,6 @@ dependencies = [
  "rayon-scan",
  "rrs-lib",
  "rug",
- "secp256k1",
  "serde",
  "serde_json",
  "serde_with",
@@ -3999,6 +4024,7 @@ dependencies = [
  "typenum",
  "vec_map",
  "zkhash",
+ "zstd",
 ]
 
 [[package]]
@@ -4097,8 +4123,9 @@ dependencies = [
 
 [[package]]
 name = "primeorder"
-version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
@@ -4106,8 +4133,7 @@ dependencies = [
 [[package]]
 name = "primeorder"
 version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "elliptic-curve",
 ]
@@ -4678,9 +4704,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.41"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b92b125634d9b795e7beca796cc790df15a7fb38323bf3196fda83292d06b1f"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "once_cell",
  "rustls-pki-types",
@@ -4700,9 +4726,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "ring",
  "rustls-pki-types",
@@ -5185,7 +5211,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=1455d63953ba9f7231043c57c7077cee6a10dc89#1455d63953ba9f7231043c57c7077cee6a10dc89"
+source = "git+https://github.com/brevis-network/bn?rev=5a3f18adc7d599f4b1c37675a656f230a324bfec#5a3f18adc7d599f4b1c37675a656f230a324bfec"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -5193,7 +5219,7 @@ dependencies = [
  "crunchy",
  "lazy_static",
  "num-bigint",
- "pico-patch-libs 1.2.2",
+ "pico-patch-libs 3.2.0 (git+https://github.com/brevis-network/pico?rev=84cf2fd975a502f7edc24cb58b315e3fc7e0da7e)",
  "rand 0.8.6",
  "rustc-hex",
 ]

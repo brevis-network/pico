@@ -2,8 +2,11 @@
 //!
 //! A modulus of at most 256 bits, behind any number of zero bytes, runs square-and-multiply on the
 //! `UINT256_MUL` syscall, one call a step: BN254's scalar field order, which zk verifier contracts
-//! invert in with `x^(r-2)`, is the common one. A wider modulus, and a zero one, run in software,
-//! revm's implementation.
+//! invert in with `x^(r-2)`, is the common one. A wider modulus runs in software, in [`wide`].
+
+mod wide;
+
+use alloc::vec::Vec;
 
 use super::{items, ZkvmStatus, ZKVM_EOK};
 
@@ -36,32 +39,38 @@ pub unsafe extern "C" fn zkvm_modexp(
     if mod_len > 0 && output.is_null() {
         super::null(F, "output");
     }
-    // Either result is below the modulus and big-endian; right-align it. Written last: `output`
-    // may share an input's bytes.
-    if let Some(m) = narrow_modulus(modulus) {
-        // Below `m`, so the bytes past the modulus's own length are zero.
-        let result = modexp_256(base, exp, &m, mulmod);
-        let n = mod_len.min(32);
-        output.write_bytes(0, mod_len - n);
-        core::ptr::copy_nonoverlapping(result[32 - n..].as_ptr(), output.add(mod_len - n), n);
+    // Zero, as EIP-198 has it, for a zero modulus.
+    let Some(first) = modulus.iter().position(|&b| b != 0) else {
+        output.write_bytes(0, mod_len);
+        return ZKVM_EOK;
+    };
+    // The result is below the modulus, so the bytes past the modulus's own length are zero; it is
+    // written right-aligned, and last: `output` may share an input's bytes.
+    let significant = mod_len - first;
+    if significant <= 32 {
+        let result = modexp_256(base, exp, &limbs_be(&modulus[first..]), mulmod);
+        output.write_bytes(0, first);
+        core::ptr::copy_nonoverlapping(
+            result[32 - significant..].as_ptr(),
+            output.add(first),
+            significant,
+        );
         return ZKVM_EOK;
     }
-    // Zero may come back as one zero byte, so the copy takes the tail.
-    let result = aurora_engine_modexp::modexp(base, exp, modulus);
-    let n = result.len().min(mod_len);
-    output.write_bytes(0, mod_len - n);
+    // Its top limb holds the first byte, which is not zero.
+    let m = wide::limbs_be(&modulus[first..]);
+    let result: Vec<u8> = wide::modexp(base, exp, &m)
+        .iter()
+        .rev()
+        .flat_map(|limb| limb.to_be_bytes())
+        .collect();
+    output.write_bytes(0, first);
     core::ptr::copy_nonoverlapping(
-        result[result.len() - n..].as_ptr(),
-        output.add(mod_len - n),
-        n,
+        result[result.len() - significant..].as_ptr(),
+        output.add(first),
+        significant,
     );
     ZKVM_EOK
-}
-
-/// The modulus, if it is not zero and fits in 256 bits once its leading zero bytes are dropped.
-fn narrow_modulus(modulus: &[u8]) -> Option<Limbs> {
-    let first = modulus.iter().position(|&b| b != 0)?;
-    (modulus.len() - first <= 32).then(|| limbs_be(&modulus[first..]))
 }
 
 /// `base^exp mod m` for a non-zero `m`, big-endian in 32 bytes. `mulmod(x, y, m)` is `x * y mod

@@ -14,7 +14,10 @@ use crate::{
     machine::builder::{ChipBuilder, ChipRangeBuilder},
 };
 
-use super::{field_op::eval_field_operation, utils::compute_root_quotient_and_shift};
+use super::{
+    field_op::eval_field_operation,
+    utils::{compute_root_quotient_and_shift, inverse_mod_prime},
+};
 
 /// A set of columns to compute `FieldDen(a, b)` where `a`, `b` are field elements.
 ///
@@ -44,7 +47,7 @@ impl<F: PrimeField32, P: FieldParameters> FieldDenCols<F, P> {
         let minus_b_int = &p - b;
         let b_signed = if sign { b.clone() } else { minus_b_int };
         let denominator = (b_signed + 1u32) % &(p.clone());
-        let den_inv = denominator.modpow(&(&p - 2u32), &p);
+        let den_inv = inverse_mod_prime(&denominator, &p);
         let result = (a * &den_inv) % &p;
         debug_assert_eq!(&den_inv * &denominator % &p, BigUint::from(1u32));
         debug_assert!(result < p);

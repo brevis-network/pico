@@ -97,6 +97,14 @@ macro_rules! impl_chip_behavior {
                 }
             }
 
+            fn host_trace(&self, input: &Self::Record) -> Option<$crate::machine::chip::HostTrace<$F>> {
+                match self {
+                    $(
+                        Self::$variant(chip) => chip.host_trace(input),
+                    )+
+                }
+            }
+
             fn gpu_generate_extra_record_and_main(&self, device_id: usize, input: &Self::Record, prepared_events: &$crate::instances::preparer::PreparedGpuEvents, preallocated_gpu_memory: &mut $crate::instances::preparer::PreallocatedGpuMemory) -> $crate::chips::trace::TraceData<'_, $F> {
                 match self {
                     $(

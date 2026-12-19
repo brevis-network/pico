@@ -1657,6 +1657,26 @@ impl RiscvEmulator {
         Ok(target)
     }
 
+    /// Read a register for a syscall proven in the chunk (`SyscallCode::is_in_chunk`), at
+    /// `position` of the ECALL's clk, and return the access for the syscall's chip. Unlike
+    /// [`Self::rr`] it fills none of the instruction's access slots, which are the Cpu row's.
+    pub(crate) fn rr_in_chunk(
+        &mut self,
+        register: Register,
+        position: MemoryAccessPosition,
+    ) -> MemoryReadRecord {
+        let reg_idx = register_event_addr_u32(register);
+        let prev = self.state.registers[reg_idx as usize];
+        let value = self.read_register_common(reg_idx, position, false, true, true);
+        MemoryReadRecord::new(
+            value,
+            self.chunk(),
+            self.timestamp(&position),
+            prev.chunk,
+            prev.timestamp,
+        )
+    }
+
     /// Read from a register.
     #[inline]
     pub fn rr(&mut self, register: Register, position: MemoryAccessPosition) -> RvValue {
@@ -1714,7 +1734,7 @@ impl RiscvEmulator {
 
     /// Fetch the destination register and input operand values for an ALU instruction.
     #[inline]
-    fn alu_rr_u64(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
+    fn alu_rr(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
         if !instruction.imm_c {
             let (rd, rs1, rs2) = instruction.r_type();
 
@@ -1722,24 +1742,20 @@ impl RiscvEmulator {
             let b = self.rr(rs1, MemoryAccessPosition::B);
 
             (rd, b, c)
-        } else if !instruction.imm_b && instruction.imm_c {
+        } else if !instruction.imm_b {
             let (rd, rs1, imm) = instruction.i_type();
-            let (rd, b, c) = (rd, self.rr(rs1, MemoryAccessPosition::B), imm);
-
-            (rd, b, c)
+            (rd, self.rr(rs1, MemoryAccessPosition::B), imm)
         } else {
-            assert!(instruction.imm_b && instruction.imm_c);
-            let (rd, b, c) = (
+            (
                 Register::from_u8(instruction.op_a),
                 instruction.op_b,
                 instruction.op_c,
-            );
-            (rd, b, c)
+            )
         }
     }
 
     /// Fetch the destination register and input operand values for an ALU instruction.
-    fn alu_rr_simple_u64(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
+    fn alu_rr_simple(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
         if !instruction.imm_c {
             let (rd, rs1, rs2) = instruction.r_type();
 
@@ -1747,31 +1763,16 @@ impl RiscvEmulator {
             let b = self.rr_simple(rs1, MemoryAccessPosition::B);
 
             (rd, b, c)
-        } else if !instruction.imm_b && instruction.imm_c {
+        } else if !instruction.imm_b {
             let (rd, rs1, imm) = instruction.i_type();
-            let (rd, b, c) = (rd, self.rr_simple(rs1, MemoryAccessPosition::B), imm);
-
-            (rd, b, c)
+            (rd, self.rr_simple(rs1, MemoryAccessPosition::B), imm)
         } else {
-            assert!(instruction.imm_b && instruction.imm_c);
-            let (rd, b, c) = (
+            (
                 Register::from_u8(instruction.op_a),
                 instruction.op_b,
                 instruction.op_c,
-            );
-            (rd, b, c)
+            )
         }
-    }
-
-    /// Fetch the destination register and input operand values for an ALU instruction.
-    #[inline]
-    fn alu_rr(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
-        self.alu_rr_u64(instruction)
-    }
-
-    /// Fetch the destination register and input operand values for an ALU instruction.
-    fn alu_rr_simple(&mut self, instruction: &Instruction) -> (Register, u64, u64) {
-        self.alu_rr_simple_u64(instruction)
     }
 
     /// Read a register.
@@ -3257,8 +3258,8 @@ mod tests {
     }
 
     /// With cycle tracking on, the report counts the instructions run inside each memory
-    /// function the ELF's symbol table names. The guest is the memory-function test,
-    /// which runs `memcpy`, `memset` and `memmove` tens of thousands of times.
+    /// function the ELF's symbol table names. The guest is the memory-function test, in its full
+    /// run (input `false`), which runs `memcpy`, `memset` and `memmove` tens of thousands of times.
     #[test]
     fn cycle_tracking_reports_the_memory_functions() {
         const ELF: &[u8] =
@@ -3275,6 +3276,9 @@ mod tests {
             Arc::new(RecordFinalPvsState::default()),
             opts,
         );
+        let mut stdin = EmulatorStdin::new_builder::<KoalaBearPoseidon2>();
+        stdin.write(&false);
+        emulator.write_stdin(&stdin.finalize());
         let mut tracked = std::collections::HashMap::<String, u64>::new();
         loop {
             let report = emulator.emulate_batch(&mut |_| {}).unwrap();
@@ -3306,121 +3310,131 @@ mod tests {
     }
 
     #[test]
-    fn word_instructions_sign_extend_and_divide_by_zero_as_the_isa_says() {
-        let program = simple_fibo_program();
-        let mut emulator = RiscvEmulator::new_single::<KoalaBear>(
-            program,
-            Arc::new(RecordFinalPvsState::default()),
-            EmulatorOpts::default(),
-        );
+    fn word_instructions_preserve_register_and_event_values() {
+        use crate::emulator::riscv::record::AluStream;
 
-        set_reg_raw(&mut emulator, Register::X1, 0xFFFF_FFFF);
-        set_reg_raw(&mut emulator, Register::X2, 1);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::ADDW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0);
+        let words: &[(Opcode, u32, u32, i32)] = &[
+            (Opcode::ADDW, u32::MAX, 1, 0),
+            (Opcode::ADDW, 0x7fff_ffff, 1, i32::MIN),
+            (Opcode::SUBW, 1, 2, -1),
+            (Opcode::SLLW, 0x8000_0001, 32, i32::MIN + 1),
+            (Opcode::SLLW, 1, 63, i32::MIN),
+            (Opcode::SRLW, 0x8000_0001, 32, i32::MIN + 1),
+            (Opcode::SRLW, 0x8000_0001, 63, 1),
+            (Opcode::SRAW, 0x8000_0000, 33, -0x4000_0000),
+            (Opcode::MULW, 0x7fff_ffff, 2, -2),
+            (Opcode::DIVW, 0x8000_0000, u32::MAX, i32::MIN),
+            (Opcode::DIVW, 0xffff_fff9, 3, -2),
+            (Opcode::DIVW, 7, 0, -1),
+            (Opcode::DIVUW, 0xffff_fffe, 2, i32::MAX),
+            (Opcode::DIVUW, 0x8000_0000, 1, i32::MIN),
+            (Opcode::DIVUW, 7, 0, -1),
+            (Opcode::REMW, 0x8000_0000, u32::MAX, 0),
+            (Opcode::REMW, 0xffff_fff9, 3, -1),
+            (Opcode::REMW, 0x8000_0001, 0, i32::MIN + 1),
+            (Opcode::REMUW, 0xffff_fffe, 3, 2),
+            (Opcode::REMUW, 0x8000_0001, 0, i32::MIN + 1),
+        ];
+        let mut cases: Vec<_> = words
+            .iter()
+            .map(|&(opcode, b, c, a)| {
+                (
+                    r_type(opcode, Register::X1, Register::X1, Register::X2),
+                    0x1234_5678_0000_0000 | u64::from(b),
+                    0xabcd_ef01_0000_0000 | u64::from(c),
+                    i64::from(a) as u64,
+                )
+            })
+            .collect();
+        let value = 0x1234_5678_ffff_fffe;
+        cases.extend([
+            (
+                r_type(Opcode::ADDW, Register::X1, Register::X1, Register::X1),
+                value,
+                value,
+                -4i64 as u64,
+            ),
+            (
+                i_type(Opcode::ADDW, Register::X1, Register::X1, -1),
+                value,
+                u64::MAX,
+                -3i64 as u64,
+            ),
+            (
+                Instruction::new(Opcode::SLLW, 1, value, 2, true, true),
+                value,
+                2,
+                -8i64 as u64,
+            ),
+        ]);
 
-        set_reg_raw(&mut emulator, Register::X1, 1);
-        set_reg_raw(&mut emulator, Register::X2, 2);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::SUBW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), u64::MAX);
+        // Run each case twice. Both CPU rows keep the computed result, but only the
+        // instruction writing x1 commits it and dispatches an ALU lookup.
+        let instructions = cases
+            .iter()
+            .flat_map(|&(instruction, _, _, _)| {
+                [
+                    Instruction {
+                        op_a: 0,
+                        ..instruction
+                    },
+                    instruction,
+                ]
+            })
+            .collect();
+        let program = Arc::new(Program::new(instructions, 0x1000, 0x1000));
+        let new_emulator = || {
+            RiscvEmulator::new_single::<KoalaBear>(
+                program.clone(),
+                Arc::new(RecordFinalPvsState::default()),
+                EmulatorOpts::default(),
+            )
+        };
+        let mut trace = new_emulator();
+        let mut simple = new_emulator();
+        simple.mode = super::RiscvEmulatorMode::Simple;
+        simple.update_mode_deps();
 
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0001);
-        set_reg_raw(&mut emulator, Register::X2, 32);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::SLLW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_8000_0001);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0001);
-        set_reg_raw(&mut emulator, Register::X2, 0);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::SRLW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_8000_0001);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0000);
-        set_reg_raw(&mut emulator, Register::X2, 1);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::SRAW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_C000_0000);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0000);
-        set_reg_raw(&mut emulator, Register::X2, 0xFFFF_FFFF);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::DIVW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_8000_0000);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0001);
-        set_reg_raw(&mut emulator, Register::X2, 0);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::REMW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_8000_0001);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0001);
-        set_reg_raw(&mut emulator, Register::X2, 0);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::DIVUW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), u64::MAX);
-
-        set_reg_raw(&mut emulator, Register::X1, 0x8000_0001);
-        set_reg_raw(&mut emulator, Register::X2, 0);
-        emulator
-            .emulate_instruction(&r_type(
-                Opcode::REMUW,
-                Register::X3,
-                Register::X1,
-                Register::X2,
-            ))
-            .unwrap();
-        assert_eq!(emulator.register(Register::X3), 0xFFFF_FFFF_8000_0001);
+        let (pairs, remainder) = program.instructions.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        assert_eq!(pairs.len(), cases.len());
+        for ((instruction, b, c, a), pair) in cases.into_iter().zip(pairs) {
+            for emulator in [&mut trace, &mut simple] {
+                set_reg_raw(emulator, Register::X1, b);
+                set_reg_raw(emulator, Register::X2, c);
+            }
+            let start_pc = trace.state.pc;
+            for op in pair {
+                trace.emulate_instruction(op).unwrap();
+                simple.emulate_instruction_simple(op).unwrap();
+                assert_eq!(trace.register(Register::X0), 0);
+                assert_eq!(
+                    trace.register(Register::X1),
+                    if op.op_a == 0 { b } else { a },
+                    "{op:?}"
+                );
+                assert_eq!(trace.state.registers, simple.state.registers, "{op:?}");
+            }
+            let record = trace.sink.cut_chunk(
+                program.clone(),
+                ChunkBoundary {
+                    start_pc,
+                    next_pc: trace.state.pc,
+                },
+            );
+            let cpu = record.cpu_steps();
+            assert_eq!(cpu.len(), 2);
+            for event in cpu.iter() {
+                assert_eq!((event.a, event.b, event.c), (a, b, c), "{instruction:?}");
+            }
+            let alu = record.alu_ops(AluStream::of(instruction.opcode));
+            assert_eq!(alu.len(), 1, "{instruction:?}");
+            let event = alu.get(0);
+            assert_eq!(event.clk, cpu.get(1).clk);
+            assert_eq!(event.opcode, instruction.opcode);
+            assert_eq!(event.is_imm, instruction.imm_c);
+            assert_eq!((event.a, event.b, event.c), (a, b, c), "{instruction:?}");
+        }
     }
 
     #[test]

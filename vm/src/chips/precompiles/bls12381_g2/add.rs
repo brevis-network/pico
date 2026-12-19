@@ -7,7 +7,7 @@ use super::{
 use crate::{
     chips::{
         chips::{
-            byte::event::ByteRecordBehavior,
+            byte::event::{ByteLookupEvent, ByteRecordBehavior},
             riscv_memory::read_write::columns::{MemoryCols, MemoryReadColsU8, MemoryWriteColsU8},
         },
         gadgets::{
@@ -48,6 +48,7 @@ use num::BigUint;
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
 use p3_field::{Field, PrimeCharacteristicRing, PrimeField32};
 use p3_matrix::dense::RowMajorMatrix;
+use p3_maybe_rayon::prelude::*;
 use pico_derive::AlignedBorrow;
 use std::marker::PhantomData;
 
@@ -140,49 +141,55 @@ impl<F: PrimeField32> ChipBehavior<F> for Bls12381G2AddChip<F> {
     ) -> RowMajorMatrix<F> {
         let events = input.get_precompile_events(SyscallCode::BLS12381_G2_ADD);
         let code = input.program.code();
-        let mut rows = Vec::with_capacity(events.len());
-        let mut blu = Vec::new();
 
-        for (_, precompile_event) in events.iter() {
-            let PrecompileEvent::Bls12381G2Add(event) = precompile_event else {
-                unreachable!()
-            };
-            let mut row = vec![F::ZERO; NUM_G2_ADD_COLS];
-            let cols: &mut G2AddCols<F> = row.as_mut_slice().borrow_mut();
+        // A row takes about a third of a millisecond to fill, so the rows are filled in parallel,
+        // each with its own byte lookups.
+        let (mut rows, blus): (Vec<Vec<F>>, Vec<Vec<ByteLookupEvent>>) = events
+            .par_iter()
+            .map(|(_, precompile_event)| {
+                let PrecompileEvent::Bls12381G2Add(event) = precompile_event else {
+                    unreachable!()
+                };
+                let mut blu = Vec::new();
+                let mut row = vec![F::ZERO; NUM_G2_ADD_COLS];
+                let cols: &mut G2AddCols<F> = row.as_mut_slice().borrow_mut();
 
-            cols.is_real = F::ONE;
-            cols.chunk = F::from_u32(event.chunk);
-            cols.clk = F::from_u32(checked_u64_to_u32(event.clk, "G2 add clk"));
-            let len = u64::from(POINT_BYTES);
-            cols.p_ptr.populate(&mut blu, event.p_ptr, len);
-            cols.code_range.populate(event.p_ptr, len, &code, &mut blu);
-            cols.q_ptr.populate(&mut blu, event.q_ptr, len);
+                cols.is_real = F::ONE;
+                cols.chunk = F::from_u32(event.chunk);
+                cols.clk = F::from_u32(checked_u64_to_u32(event.clk, "G2 add clk"));
+                let len = u64::from(POINT_BYTES);
+                cols.p_ptr.populate(&mut blu, event.p_ptr, len);
+                cols.code_range.populate(event.p_ptr, len, &code, &mut blu);
+                cols.q_ptr.populate(&mut blu, event.q_ptr, len);
 
-            let p = point_from_dwords(&event.p);
-            let q = point_from_dwords(&event.q);
-            Self::populate_field_ops(&mut blu, cols, &p, &q, true);
+                let p = point_from_dwords(&event.p);
+                let q = point_from_dwords(&event.q);
+                Self::populate_field_ops(&mut blu, cols, &p, &q, true);
 
-            for i in 0..cols.q_access.len() {
-                cols.q_access[i]
-                    .inner
-                    .populate(event.q_memory_records[i], &mut blu);
-                cols.q_access[i]
-                    .prev_value_u8
-                    .populate_u16_to_u8_safe(&mut blu, event.q_memory_records[i].value);
-                cols.q_addrs[i].populate(&mut blu, event.q_ptr, 8 * i as u64);
-            }
-            for i in 0..cols.p_access.len() {
-                cols.p_access[i]
-                    .inner
-                    .populate(event.p_memory_records[i], &mut blu);
-                cols.p_access[i]
-                    .prev_value_u8
-                    .populate_u16_to_u8_safe(&mut blu, event.p_memory_records[i].prev_value);
-                cols.p_addrs[i].populate(&mut blu, event.p_ptr, 8 * i as u64);
-            }
-            rows.push(row);
-        }
-        blu.iter().for_each(|x| output.add_byte_lookup_event(*x));
+                for i in 0..cols.q_access.len() {
+                    cols.q_access[i]
+                        .inner
+                        .populate(event.q_memory_records[i], &mut blu);
+                    cols.q_access[i]
+                        .prev_value_u8
+                        .populate_u16_to_u8_safe(&mut blu, event.q_memory_records[i].value);
+                    cols.q_addrs[i].populate(&mut blu, event.q_ptr, 8 * i as u64);
+                }
+                for i in 0..cols.p_access.len() {
+                    cols.p_access[i]
+                        .inner
+                        .populate(event.p_memory_records[i], &mut blu);
+                    cols.p_access[i]
+                        .prev_value_u8
+                        .populate_u16_to_u8_safe(&mut blu, event.p_memory_records[i].prev_value);
+                    cols.p_addrs[i].populate(&mut blu, event.p_ptr, 8 * i as u64);
+                }
+                (row, blu)
+            })
+            .unzip();
+        blus.iter()
+            .flatten()
+            .for_each(|x| output.add_byte_lookup_event(*x));
 
         let log_rows = input.shape_chip_size(&self.name());
         pad_rows_fixed(

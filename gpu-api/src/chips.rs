@@ -143,26 +143,6 @@ unsafe extern "C" {
         stream: cudaStream_t,
     ) -> Error;
 
-    pub fn cuda_edwards_add_ed25519_generate_extra_record_and_main(
-        d_events: *const c_void,
-        num_events: usize,
-        d_trace: *mut c_void,
-        num_rows: usize,
-        num_cols: usize,
-        byte_trace: *mut c_void,
-        stream: cudaStream_t,
-    ) -> Error;
-
-    pub fn cuda_edwards_decompress_generate_extra_record_and_main(
-        d_events: *const c_void,
-        num_events: usize,
-        d_trace: *mut c_void,
-        num_rows: usize,
-        num_cols: usize,
-        byte_trace: *mut c_void,
-        stream: cudaStream_t,
-    ) -> Error;
-
     pub fn cuda_alu_base_generate_preprocessed(
         d_events: *const c_void,
         event_size: usize,
@@ -448,43 +428,6 @@ unsafe extern "C" {
         stream: cudaStream_t,
     ) -> Error;
 
-    pub fn cuda_exp_bits_generate_preprocessed(
-        d_events: *const c_void,
-        event_size: usize,
-        d_bits: *const c_void,
-        d_trace: *mut c_void,
-        num_cols: usize,
-        stream: cudaStream_t,
-    ) -> Error;
-
-    pub fn cuda_exp_bits_generate_main(
-        d_events: *const c_void,
-        event_size: usize,
-        d_bits: *const c_void,
-        d_trace: *mut c_void,
-        num_cols: usize,
-        stream: cudaStream_t,
-    ) -> Error;
-
-    pub fn cuda_batch_fri_generate_preprocessed(
-        d_instrs: *const c_void,
-        instrs_size: usize,
-        d_p_at_x: *const c_void,
-        d_p_at_z: *const c_void,
-        d_alpha_pow: *const c_void,
-        d_trace: *mut c_void,
-        num_cols: usize,
-        stream: cudaStream_t,
-    ) -> Error;
-
-    pub fn cuda_batch_fri_generate_main(
-        d_events: *const c_void,
-        event_size: usize,
-        d_trace: *mut c_void,
-        num_cols: usize,
-        stream: cudaStream_t,
-    ) -> Error;
-
     pub fn cuda_recursion_mem_const_generate_preprocessed(
         d_events: *const c_void,
         event_size: usize,
@@ -574,6 +517,22 @@ unsafe extern "C" {
         stream: cudaStream_t,
     ) -> Error;
 
+    /// MemoryCopy's trace from the staged calls and rows (`FfiMemoryCopyCall`,
+    /// `FfiMemoryCopyRow`), its byte lookups into `d_byte_trace`.
+    pub fn cuda_memory_copy_generate_main(
+        num_cols: usize,
+        num_calls: usize,
+        num_rows: usize,
+        trace_size: usize,
+        d_calls: *const c_void,
+        d_rows: *const c_void,
+        code_start: u64,
+        code_end: u64,
+        d_trace: *mut c_void,
+        d_byte_trace: *mut c_void,
+        stream: cudaStream_t,
+    ) -> Error;
+
     pub fn cuda_memory_local_generate_extra_record_and_main_u64(
         num_cols: usize,
         event_size: usize,
@@ -599,18 +558,6 @@ unsafe extern "C" {
         // Matches `enum class SyscallChunkKind : uint8_t` on the device side. Declaring this
         // usize made the two sides disagree on the parameter's width.
         chunk_kind: u8,
-        d_byte_trace: *mut c_void,
-    ) -> Error;
-
-    pub fn cuda_precompile_poseidon2_generate_extra_record_and_main(
-        num_cols: usize,
-        event_size: usize,
-        trace_size: usize,
-        d_events: *const c_void,
-        d_trace: *mut c_void,
-        d_dummy_row: *const c_void,
-        d_round_constants: *const c_void,
-        stream: cudaStream_t,
         d_byte_trace: *mut c_void,
     ) -> Error;
 

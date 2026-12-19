@@ -1,3 +1,9 @@
+//! C math functions, implemented with the `libm` crate and exported under their C names, for a
+//! guest whose Rust or C code links against them. Each has its libc prototype. Where C returns a
+//! second value through a pointer (`frexp`, `modf`, `sincos`, `remquo`, `lgamma_r` and their `f32`
+//! forms), so does the wrapper: the `libm` crate returns a tuple there, and a tuple is not how a C
+//! caller reads the result.
+
 #[no_mangle]
 pub extern "C" fn acos(x: f64) -> f64 {
     libm::acos(x)
@@ -248,14 +254,24 @@ pub extern "C" fn fmodf(x: f32, y: f32) -> f32 {
     libm::fmodf(x, y)
 }
 
+/// # Safety
+///
+/// `exp` must be valid for a write.
 #[no_mangle]
-pub fn frexp(x: f64) -> (f64, i32) {
-    libm::frexp(x)
+pub unsafe extern "C" fn frexp(x: f64, exp: *mut i32) -> f64 {
+    let (mantissa, exponent) = libm::frexp(x);
+    unsafe { exp.write(exponent) };
+    mantissa
 }
 
+/// # Safety
+///
+/// `exp` must be valid for a write.
 #[no_mangle]
-pub fn frexpf(x: f32) -> (f32, i32) {
-    libm::frexpf(x)
+pub unsafe extern "C" fn frexpf(x: f32, exp: *mut i32) -> f32 {
+    let (mantissa, exponent) = libm::frexpf(x);
+    unsafe { exp.write(exponent) };
+    mantissa
 }
 
 #[no_mangle]
@@ -323,19 +339,29 @@ pub extern "C" fn lgamma(x: f64) -> f64 {
     libm::lgamma(x)
 }
 
+/// # Safety
+///
+/// `sign` must be valid for a write.
 #[no_mangle]
-pub fn lgamma_r(x: f64) -> (f64, i32) {
-    libm::lgamma_r(x)
+pub unsafe extern "C" fn lgamma_r(x: f64, sign: *mut i32) -> f64 {
+    let (value, gamma_sign) = libm::lgamma_r(x);
+    unsafe { sign.write(gamma_sign) };
+    value
 }
 
 #[no_mangle]
-pub fn lgammaf(x: f32) -> f32 {
+pub extern "C" fn lgammaf(x: f32) -> f32 {
     libm::lgammaf(x)
 }
 
+/// # Safety
+///
+/// `sign` must be valid for a write.
 #[no_mangle]
-pub fn lgammaf_r(x: f32) -> (f32, i32) {
-    libm::lgammaf_r(x)
+pub unsafe extern "C" fn lgammaf_r(x: f32, sign: *mut i32) -> f32 {
+    let (value, gamma_sign) = libm::lgammaf_r(x);
+    unsafe { sign.write(gamma_sign) };
+    value
 }
 
 #[no_mangle]
@@ -378,14 +404,24 @@ pub extern "C" fn logf(x: f32) -> f32 {
     libm::logf(x)
 }
 
+/// # Safety
+///
+/// `iptr` must be valid for a write.
 #[no_mangle]
-pub fn modf(x: f64) -> (f64, f64) {
-    libm::modf(x)
+pub unsafe extern "C" fn modf(x: f64, iptr: *mut f64) -> f64 {
+    let (fractional, integral) = libm::modf(x);
+    unsafe { iptr.write(integral) };
+    fractional
 }
 
+/// # Safety
+///
+/// `iptr` must be valid for a write.
 #[no_mangle]
-pub fn modff(x: f32) -> (f32, f32) {
-    libm::modff(x)
+pub unsafe extern "C" fn modff(x: f32, iptr: *mut f32) -> f32 {
+    let (fractional, integral) = libm::modff(x);
+    unsafe { iptr.write(integral) };
+    fractional
 }
 
 #[no_mangle]
@@ -418,14 +454,24 @@ pub extern "C" fn remainderf(x: f32, y: f32) -> f32 {
     libm::remainderf(x, y)
 }
 
+/// # Safety
+///
+/// `quo` must be valid for a write.
 #[no_mangle]
-pub fn remquo(x: f64, y: f64) -> (f64, i32) {
-    libm::remquo(x, y)
+pub unsafe extern "C" fn remquo(x: f64, y: f64, quo: *mut i32) -> f64 {
+    let (remainder, quotient) = libm::remquo(x, y);
+    unsafe { quo.write(quotient) };
+    remainder
 }
 
+/// # Safety
+///
+/// `quo` must be valid for a write.
 #[no_mangle]
-pub fn remquof(x: f32, y: f32) -> (f32, i32) {
-    libm::remquof(x, y)
+pub unsafe extern "C" fn remquof(x: f32, y: f32, quo: *mut i32) -> f32 {
+    let (remainder, quotient) = libm::remquof(x, y);
+    unsafe { quo.write(quotient) };
+    remainder
 }
 
 #[no_mangle]
@@ -453,14 +499,28 @@ pub extern "C" fn sin(x: f64) -> f64 {
     libm::sin(x)
 }
 
+/// # Safety
+///
+/// `sin` and `cos` must each be valid for a write.
 #[no_mangle]
-pub fn sincos(x: f64) -> (f64, f64) {
-    libm::sincos(x)
+pub unsafe extern "C" fn sincos(x: f64, sin: *mut f64, cos: *mut f64) {
+    let (sine, cosine) = libm::sincos(x);
+    unsafe {
+        sin.write(sine);
+        cos.write(cosine);
+    }
 }
 
+/// # Safety
+///
+/// `sin` and `cos` must each be valid for a write.
 #[no_mangle]
-pub fn sincosf(x: f32) -> (f32, f32) {
-    libm::sincosf(x)
+pub unsafe extern "C" fn sincosf(x: f32, sin: *mut f32, cos: *mut f32) {
+    let (sine, cosine) = libm::sincosf(x);
+    unsafe {
+        sin.write(sine);
+        cos.write(cosine);
+    }
 }
 
 #[no_mangle]

@@ -92,6 +92,26 @@ jobs:
           # The syscall map and the MLE air table each refuse nothing today; these pin both, so a
           # precompile losing support is a reviewed edit rather than a patch case turning red.
           cargo test --release -p pico-vm --test precompile_support
+      - name: Host hooks
+        run: |
+          # The fds the host serves, and known answers for the hooks a guest takes its hints from.
+          # The grep fails a filter a rename left matching nothing.
+          set -o pipefail
+          cargo test --release -p pico-vm --lib -- emulator::riscv::hook:: | tee hook-tests.log
+          grep -qE "test result: ok\. [1-9][0-9]* passed" hook-tests.log
+      - name: Double-scalar multiplication of pico-patch-libs
+        run: |
+          # Guests run it on the curve precompiles. Here it runs against a group's own arithmetic,
+          # with point types that refuse what the precompiles cannot prove; and, in `tests/`, on
+          # secp256k1 and secp256r1 as a guest links them, with models of the curve syscalls.
+          cargo test --release -p pico-patch-libs --lib --tests
+      - name: Unit tests of pico-sdk
+        run: |
+          # What the `zkvm_*` functions accept, refuse and return, on the host's path through the
+          # patched curve crates; the heap allocator; Poseidon2. No other job runs them.
+          set -o pipefail
+          cargo test --release -p pico-sdk --lib | tee sdk-tests.log
+          grep -qE "test result: ok\. [1-9][0-9]* passed" sdk-tests.log
       - name: Execution sink pins
         run: |
           # The unconstrained rollback, the boundary a cut writes and the guards on swapping a
@@ -304,6 +324,14 @@ jobs:
           # verifier contract do with the file `-cmd prove` writes.
           (cd gnark && CGO_LDFLAGS="-L$GITHUB_WORKSPACE/target/release -Wl,-rpath,$GITHUB_WORKSPACE/target/release" \
             go test ./poseidon2/... ./utils/...)
+      - name: tcmalloc threads start through the pthread_create wrapper
+        run: |
+          set -eux
+          # Nothing else links a `tcmalloc` build: without `-Wl,--wrap=pthread_create`, or with the
+          # wrapper's symbol dropped, a long-running prover leaks a thread cache per thread.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgoogle-perftools-dev
+          cargo test --release -p pico-vm --features tcmalloc --test tcmalloc_wrap
 
   # Builds only pico-mle-core, so it shares no target with the VM lanes.
   soundness:

@@ -10,7 +10,7 @@
 
 use std::mem::discriminant;
 
-use super::fixture::{COMMIT_OUT_OF_RANGE_ELF, FIB_ELF, POSEIDON2_ELF};
+use super::fixture::{ed25519_stdin, COMMIT_OUT_OF_RANGE_ELF, ED25519_ELF, FIB_ELF, POSEIDON2_ELF};
 use crate::{ExecuteEngine, ProveError, Prover, ProverBuilder, Stdin};
 
 macro_rules! bench_elf {
@@ -22,24 +22,6 @@ macro_rules! bench_elf {
         ))
         .as_slice()
     };
-}
-
-fn ed25519_stdin() -> Stdin {
-    let mut basepoint = [0x66u8; 32];
-    basepoint[0] = 0x58;
-    let mut negated = basepoint;
-    negated[31] |= 0x80;
-    let mut scalar = [0u8; 32];
-    scalar[..4].copy_from_slice(&10u32.to_le_bytes());
-    let mut second = scalar;
-    second[4] = 1;
-    let mut stdin = Stdin::new();
-    stdin
-        .write(&basepoint)
-        .write(&negated)
-        .write(&scalar)
-        .write(&second);
-    stdin
 }
 
 fn bytes(data: &[u8]) -> Stdin {
@@ -54,7 +36,7 @@ fn guests() -> Vec<(&'static str, &'static [u8], Stdin)> {
     vec![
         ("fib", FIB_ELF, Stdin::from(&20u32)),
         ("poseidon2", POSEIDON2_ELF, Stdin::from(&8u32)),
-        ("ed25519", bench_elf!("ed25519-elf"), ed25519_stdin()),
+        ("ed25519", ED25519_ELF, ed25519_stdin()),
         (
             "tiny-keccak",
             bench_elf!("tiny-keccak-elf"),
@@ -348,7 +330,7 @@ fn pure_aot_library_agrees_with_chunked() {
 fn concurrent_builders_of_one_key_share_one_build() {
     use std::{fs, path::PathBuf};
 
-    use crate::{build_pure_library, pure::CARGO_RUNS, PureBuildOptions, PureLibrary};
+    use crate::{build_pure_library, library_build::CARGO_RUNS, PureBuildOptions, PureLibrary};
 
     let cache = super::fixture::scratch_dir("pure-concurrent");
     let paths: Vec<PathBuf> = std::thread::scope(|scope| {

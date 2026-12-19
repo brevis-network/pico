@@ -11,3 +11,6 @@ categories = { workspace = true }
 bincode.workspace = true
 elliptic-curve.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+num-bigint.workspace = true

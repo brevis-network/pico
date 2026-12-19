@@ -56,7 +56,7 @@ use p3_matrix::Matrix;
 use std::{collections::BTreeMap, sync::Arc};
 
 type F = KoalaBear;
-type EF = QuinticTrinomialExtensionField<KoalaBear>;
+pub(super) type EF = QuinticTrinomialExtensionField<KoalaBear>;
 
 /// Where the operands go: dword-aligned, clear of each other, and far above the test program,
 /// whose code is its few instructions from 0.
@@ -68,7 +68,7 @@ fn li(rd: u8, imm: u64) -> Instruction {
 }
 
 /// One ECALL of `code` on `arg1` and `arg2`, then a halt.
-fn one_syscall(code: SyscallCode, arg1: u64, arg2: u64) -> Vec<Instruction> {
+pub(super) fn one_syscall(code: SyscallCode, arg1: u64, arg2: u64) -> Vec<Instruction> {
     vec![
         li(10, arg1),
         li(11, arg2),
@@ -81,14 +81,14 @@ fn one_syscall(code: SyscallCode, arg1: u64, arg2: u64) -> Vec<Instruction> {
 }
 
 /// `dwords` laid down from `at`.
-fn put(image: &mut BTreeMap<u64, u64>, at: u64, dwords: &[u64]) {
+pub(super) fn put(image: &mut BTreeMap<u64, u64>, at: u64, dwords: &[u64]) {
     for (i, &dword) in dwords.iter().enumerate() {
         image.insert(at + 8 * i as u64, dword);
     }
 }
 
 /// `value` as `bytes / 8` little-endian dwords.
-fn dwords_of(value: &BigUint, bytes: usize) -> Vec<u64> {
+pub(super) fn dwords_of(value: &BigUint, bytes: usize) -> Vec<u64> {
     let mut le = value.to_bytes_le();
     le.resize(bytes, 0);
     le.as_chunks::<8>()
@@ -99,7 +99,7 @@ fn dwords_of(value: &BigUint, bytes: usize) -> Vec<u64> {
 }
 
 /// A point as the guest holds it: x's dwords, then y's.
-fn point_dwords<E: EllipticCurve>(p: &AffinePoint<E>) -> Vec<u64> {
+pub(super) fn point_dwords<E: EllipticCurve>(p: &AffinePoint<E>) -> Vec<u64> {
     p.to_words_le()
         .as_chunks::<2>()
         .0
@@ -115,7 +115,7 @@ fn program_over(code: Range<u64>) -> Arc<Program> {
 }
 
 /// The constraints the AIR reports violated on `row`.
-fn failures<C>(chip: &C, row: &[F]) -> Vec<String>
+pub(super) fn failures<C>(chip: &C, row: &[F]) -> Vec<String>
 where
     C: for<'a> Air<DebugConstraintFolder<'a, F, EF>>,
 {

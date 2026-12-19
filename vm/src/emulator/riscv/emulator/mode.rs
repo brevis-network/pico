@@ -214,7 +214,14 @@ impl RiscvEmulatorMode {
             // behavior, especially since many syscalls modify memory in place,
             // which is not permitted in unconstrained mode. This will result in
             // non-zero memory interactions when generating a proof.
-            if syscall == SyscallCode::EXIT_UNCONSTRAINED || syscall == SyscallCode::WRITE {
+            //
+            // MEMCPY and MEMSET are the exception: they are the guest's own `memcpy` and `memset`,
+            // which unconstrained code calls like any other, and their accesses go through the
+            // same reads and writes as a load or store, so the block's exit rolls them back.
+            if syscall == SyscallCode::EXIT_UNCONSTRAINED
+                || syscall == SyscallCode::WRITE
+                || syscall.is_in_chunk()
+            {
                 Ok(())
             } else {
                 Err(EmulationError::InvalidSyscallUsage(

@@ -160,6 +160,13 @@ pub enum SyscallCode {
 
     /// Executes the `BLAKE2B_ROUNDS` precompile.
     BLAKE2B_ROUNDS = 0x00_00_01_35,
+
+    /// Copies `a2` bytes from `a1` to `a0`, as `memmove` does. Proven in the chunk that runs it,
+    /// on the `MemoryCopy` chip, which takes the syscall message the Ecall chip sends.
+    MEMCPY = 0x00_00_01_36,
+
+    /// Fills `a2` bytes at `a0` with the low byte of `a1`. Proven as MEMCPY is.
+    MEMSET = 0x00_00_01_37,
 }
 
 impl SyscallCode {
@@ -212,6 +219,8 @@ impl SyscallCode {
             0x00_01_01_33 => SyscallCode::BLS12381_G2_ADD,
             0x00_00_01_34 => SyscallCode::BLS12381_G2_DOUBLE,
             0x00_00_01_35 => SyscallCode::BLAKE2B_ROUNDS,
+            0x00_00_01_36 => SyscallCode::MEMCPY,
+            0x00_00_01_37 => SyscallCode::MEMSET,
             _ => return None,
         })
     }
@@ -275,6 +284,14 @@ impl SyscallCode {
     #[must_use]
     pub fn num_cycles(self) -> u32 {
         (self as u32).to_le_bytes()[2].into()
+    }
+
+    /// Whether the syscall is proven in the chunk that runs it: its message, sent to the syscall
+    /// table, is taken by the `MemoryCopy` chip there, so no `SyscallRiscv` row or global event
+    /// carries it, and its memory accesses are the chunk's own.
+    #[must_use]
+    pub fn is_in_chunk(self) -> bool {
+        matches!(self, SyscallCode::MEMCPY | SyscallCode::MEMSET)
     }
 
     /// Map a syscall to another one in order to coalesce their counts.

@@ -20,7 +20,6 @@ impl AotEmulatorCore {
     // Batch Execution
     // ========================================================================
 
-    #[allow(dead_code)]
     fn initialize_batch(&mut self, opts: EmulatorOpts) -> (u32, u64) {
         let start_chunk = self.current_chunk;
         let start_cycle = self.insn_count;

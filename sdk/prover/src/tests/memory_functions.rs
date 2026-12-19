@@ -4,6 +4,9 @@
 //! (`vm/examples/patch-testing/guests/memory-functions`) exits with the failing function's number,
 //! 1 `memcpy`, 2 `memset`, 3 `memmove` or 4 `memcmp` / `bcmp`, which the emulator reports as an
 //! abnormal termination.
+//!
+//! The guest reads one `bool`: `false` here, every case checked. Its proof run (`true`), the calls
+//! alone, is proved in `precompiles`.
 
 use super::fixture::{MEMORY_FUNCTIONS_ELF, SMALL_LOG_STACKED_HEIGHT};
 use crate::{Prover, Stdin};
@@ -15,7 +18,7 @@ fn memcpy_memset_and_memmove_match_their_references() {
         .build()
         .expect("prover");
     let execution = prover
-        .execute(Stdin::default())
+        .execute(Stdin::from(&false))
         .unwrap_or_else(|e| panic!("a memory function fails its reference: {e}"));
     assert!(execution.committed_bytes.is_empty());
     // The assembly keeps every access aligned (`docs/guest-runtime.md`, "Memory functions"). The

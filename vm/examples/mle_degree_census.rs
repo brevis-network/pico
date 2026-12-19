@@ -13,9 +13,7 @@
 //!     --features "bigint-rug tcmalloc mmap-memory cuda" -- --elf reth --n 188 --field kb
 
 use pico_mle_core::{
-    air::symbolic::{SymbolicExpressionDag, SymbolicExpressionNode},
-    config::riscv_params_with_128_bits_security,
-    StarkEngine,
+    air::symbolic::SymbolicExpressionNode, config::riscv_params_with_128_bits_security, StarkEngine,
 };
 use pico_vm::{
     compiler::riscv::compiler::{Compiler, SourceType},
@@ -25,34 +23,12 @@ use pico_vm::{
 };
 use tracing::info;
 
+#[path = "common/node_degrees.rs"]
+mod node_degrees;
 #[path = "common/parse_args.rs"]
 mod parse_args;
 
-/// Degree of every DAG node. Compound nodes cache it; leaves do not.
-fn node_degrees<F: p3_field::Field>(dag: &SymbolicExpressionDag<F>) -> Vec<usize> {
-    dag.nodes
-        .iter()
-        .map(|n| match n {
-            SymbolicExpressionNode::Variable(v) => v.degree_multiple(),
-            SymbolicExpressionNode::IsFirstRow
-            | SymbolicExpressionNode::IsLastRow
-            | SymbolicExpressionNode::IsTransition => 1,
-            SymbolicExpressionNode::Constant(_) => 0,
-            SymbolicExpressionNode::Add {
-                degree_multiple, ..
-            }
-            | SymbolicExpressionNode::Sub {
-                degree_multiple, ..
-            }
-            | SymbolicExpressionNode::Neg {
-                degree_multiple, ..
-            }
-            | SymbolicExpressionNode::Mul {
-                degree_multiple, ..
-            } => *degree_multiple,
-        })
-        .collect()
-}
+use node_degrees::node_degrees;
 
 fn main() {
     setup_logger();

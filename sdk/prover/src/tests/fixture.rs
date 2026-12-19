@@ -18,6 +18,33 @@ pub(super) use super::scratch::scratch_dir;
 use crate::{proof::digest_words, prover::ProverBuilder, Execution, Stdin};
 use pico_vm::mle::machine::vk_map::MleVkMap;
 
+/// Decompresses, adds and multiplies Ed25519 points
+/// (`vm/examples/patch-testing/patches/curve25519-dalek-ng`).
+pub(super) const ED25519_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/ed25519-elf"
+));
+
+/// The basepoint, its negation and two scalars, as `vm/examples/common/parse_args.rs` writes them
+/// for this guest.
+pub(super) fn ed25519_stdin() -> Stdin {
+    let mut basepoint = [0x66u8; 32];
+    basepoint[0] = 0x58;
+    let mut negated = basepoint;
+    negated[31] |= 0x80;
+    let mut scalar = [0u8; 32];
+    scalar[..4].copy_from_slice(&10u32.to_le_bytes());
+    let mut second = scalar;
+    second[4] = 1;
+    let mut stdin = Stdin::new();
+    stdin
+        .write(&basepoint)
+        .write(&negated)
+        .write(&scalar)
+        .write(&second);
+    stdin
+}
+
 /// The prebuilt RV64 fibonacci guest, the same fixture `vm/src/mle/machine/riscv.rs` proves
 /// against. It commits `(n, F(n), F(n+1))` as three 32-byte big-endian words via `commit_bytes`.
 pub(super) const FIB_ELF: &[u8] = include_bytes!(concat!(
@@ -38,11 +65,26 @@ pub(super) const COMMIT_OUT_OF_RANGE_ELF: &[u8] = include_bytes!(concat!(
     "/../../perf/bench_data/rv64/commit-out-of-range-elf"
 ));
 
+/// The math-functions guest (`vm/examples/patch-testing/guests/math-functions`): it checks the C
+/// math functions that write a second result through a pointer and returns the number of the first
+/// one that fails.
+pub(super) const MATH_FUNCTIONS_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/math-functions-elf"
+));
+
 /// The memory-functions guest (`vm/examples/patch-testing/guests/memory-functions`): it checks the
 /// runtime's `memcpy`, `memset` and `memmove` and returns non-zero on the first failure.
 pub(super) const MEMORY_FUNCTIONS_ELF: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../perf/bench_data/rv64/memory-functions-elf"
+));
+
+/// The heap guest (`vm/examples/patch-testing/guests/heap`): it allocates more than the heap
+/// holds while freeing as it goes, and checks alignment, zeroed and reallocated contents and `sbrk`.
+pub(super) const HEAP_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/heap-elf"
 ));
 
 /// The poseidon2 guest (`vm/examples/patch-testing/patches/poseidon2`); it reads its round count.
