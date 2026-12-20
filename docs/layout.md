@@ -27,8 +27,9 @@ The root workspace (`Cargo.toml`) has these members:
 `aot-generated` (`pico-aot-dispatch`) is not a member: it is a bootstrap stub that `cargo pico aot`
 or `generate_crates` replaces with code generated from a guest's ELF.
 
-The CUDA kernels live in a separate repository, [pico-gpu](https://github.com/brevis-network/pico-gpu),
-which `Cargo.toml` pins by commit; `cuda-mle` and `gpu-api` compile them. To build against a local
+The CUDA kernels live in a separate repository, [pico-gpu](https://github.com/brevis-network/pico-gpu).
+`cuda-mle` and `gpu-api` compile these kernels. `Cargo.toml` selects the `main` branch and
+`Cargo.lock` records the exact commit for builds with `--locked`. To build against a local
 pico-gpu checkout, pass a `[patch]` on the command line instead of editing `Cargo.toml`:
 `--config 'patch."https://github.com/brevis-network/pico-gpu.git".pico-gpu.path="<checkout>/rust"'`.
 

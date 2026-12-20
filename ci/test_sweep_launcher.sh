@@ -123,6 +123,16 @@ for n in 1 4 8; do
     check "accepts cards=$n" "cards=$n" "$out"
 done
 
+# The benchmark output records the resolved commit from either Git source syntax.
+fixture="$WORK/gpu-source"
+mkdir -p "$fixture"
+cp sweep_reth_mle.sh "$fixture/"
+for query in rev=6d7c19294069269c4db413071573b44f122fffc4 branch=main; do
+    printf 'source = "git+https://github.com/brevis-network/pico-gpu.git?%s#6d7c19294069269c4db413071573b44f122fffc4"\n' "$query" > "$fixture/Cargo.lock"
+    out=$(cd "$fixture" && SWEEP_SKIP_MANIFEST=1 CUDA_VISIBLE_DEVICES=0,1,2,3 sweep 4 "$d")
+    check "reports the locked pico-gpu commit for ${query%%=*}" "ppg=6d7c19294 " "$out"
+done
+
 # --- card group selection --------------------------------------------------------------------
 # Four cards must be {4,5,6,7} or {0,1,2,3} and nothing else: any other four span the interconnect.
 out=$(SWEEP_SKIP_MANIFEST=1 CUDA_VISIBLE_DEVICES= BUSY_CARDS="" sweep 4 "$d")

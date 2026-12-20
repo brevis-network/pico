@@ -3748,7 +3748,7 @@ dependencies = [
 [[package]]
 name = "pico-gpu"
 version = "0.1.11"
-source = "git+https://github.com/brevis-network/pico-gpu.git?rev=4f1cdfb3c6deb190ee8b70e0379df712dd4c0d7c#4f1cdfb3c6deb190ee8b70e0379df712dd4c0d7c"
+source = "git+https://github.com/brevis-network/pico-gpu.git?branch=main#49b7959644d837f344bdc5a7cbf0883e76caecf1"
 
 [[package]]
 name = "pico-gpu-api"
