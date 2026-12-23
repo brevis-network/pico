@@ -272,7 +272,7 @@ fi
 
 # The pico-gpu commit the CUDA kernels come from, as Cargo.lock pins it, so a run stays attributable.
 # A `[patch]` to a local checkout bypasses the pin and is not visible here.
-PPG_SHA=$(sed -n 's|^source = "git+https://github.com/brevis-network/pico-gpu.git?rev=[0-9a-f]*#\([0-9a-f]\{9\}\).*|\1|p' \
+PPG_SHA=$(sed -n 's|^source = "git+https://github.com/brevis-network/pico-gpu\.git[?][^"#]*#\([0-9a-f]\{9\}\)[0-9a-f]\{31\}"$|\1|p' \
     Cargo.lock 2> /dev/null | head -1)
 
 # Manifest format, one row per input, whitespace-separated:

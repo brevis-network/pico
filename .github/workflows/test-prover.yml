@@ -264,6 +264,13 @@ jobs:
             go test -timeout 900s -v -run '^TestCircuitFitsGroth16Domain$' ./koalabear_verifier/) \
             | tee fits-test.log
           grep -q -- "--- PASS: TestCircuitFitsGroth16Domain" fits-test.log
+      - name: The wrap circuit fits the PLONK domain
+        run: |
+          set -eux -o pipefail
+          (cd gnark && CGO_LDFLAGS="-L$GITHUB_WORKSPACE/target/release -Wl,-rpath,$GITHUB_WORKSPACE/target/release" \
+            go test -timeout 900s -v -run '^TestCircuitFitsPlonkDomain$' ./koalabear_verifier/) \
+            | tee fits-plonk-test.log
+          grep -q -- "--- PASS: TestCircuitFitsPlonkDomain" fits-plonk-test.log
 
   # The verifier contracts, against the proofs committed in contracts/test/fixtures. Foundry only:
   # nothing here proves.

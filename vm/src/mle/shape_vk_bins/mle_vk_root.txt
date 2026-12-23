@@ -1,6 +1,6 @@
 # MLE whitelist artifact mle_vk_map_kb.bin: 5860 convert VKs (one per riscv shape) + 50 combine node VKs + 22 global LogUp node VKs + 1 deferred node VK + 1 compress node VK = 5934 leaves in a depth-15 Merkle tree,
-# built 2026-12-10 with mle_build_vk_map for the riscv machine whose whitelist-mode vk pre_hash is [1843933734, 605640534, 1214607430, 351209626, 186715641, 2059951523, 255394925, 1519617575] (program table at 2^20).
+# built 2026-12-17 with mle_build_vk_map for the riscv machine whose whitelist-mode vk pre_hash is [574650750, 1214849625, 82023957, 844487766, 1438645336, 1664670820, 208592313, 808020859] (program table at 2^20).
 # The digest is the shape config the artifact was built for and the root is the verifier's pinned constant; MleVkMap::load re-checks both, and the unit test
 # the_shipped_artifact_matches_this_binary fails when the code no longer matches this file. Rebuild it with the mle_build_vk_map example.
 config digest = [100532756, 1010355082, 2053834607, 2072365892, 299699386, 1405382277, 686222966, 724325158]
-MLE_VK_ROOT="661877157 250084196 99687469 1337030402 263070779 867347065 538043695 1655477203"
+MLE_VK_ROOT="1339205353 1686135030 466217000 104007347 1733775948 86643306 1561702804 828972564"

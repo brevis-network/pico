@@ -15,17 +15,25 @@ use pico_mle_core::{
 use crate::merkle::CpuMerkleTree;
 
 /// CPU-backend PCS data with RowMajor Merkle tree backing.
+///
+/// What a commitment needs between the commit and the opening is its layout and the tree's
+/// digest layers. The stacked matrix is a copy of the committed traces and the codeword is
+/// that matrix encoded, so data whose traces the opening is handed again
+/// ([`CpuDevice::set_keep_commit_matrices`](crate::CpuDevice::set_keep_commit_matrices)) holds
+/// neither meanwhile: the opening stacks the traces again ([`Self::restack`]) and encodes the
+/// codeword when it opens rows of it.
 #[derive(Clone, Debug)]
 pub struct CpuStackedPcsData<F, Digest> {
     /// Layout of the unstacked collection of matrices within the stacked matrix.
     pub layout: StackedLayout,
     /// Stacked evaluation matrix (ColMajor for column-oriented access in stacked reduction).
-    pub matrix: ColMajorMatrix<F>,
+    /// `None` between a commit that did not keep it and [`Self::restack`].
+    matrix: Option<ColMajorMatrix<F>>,
     /// Merkle tree with RowMajor RS codeword backing.
     pub tree: CpuMerkleTree<F, Digest>,
 }
 
-impl<F, Digest: Clone> CpuStackedPcsData<F, Digest> {
+impl<F, Digest> CpuStackedPcsData<F, Digest> {
     pub fn new(
         layout: StackedLayout,
         matrix: ColMajorMatrix<F>,
@@ -33,11 +41,40 @@ impl<F, Digest: Clone> CpuStackedPcsData<F, Digest> {
     ) -> Self {
         Self {
             layout,
-            matrix,
+            matrix: Some(matrix),
             tree,
         }
     }
 
+    /// The stacked evaluation matrix.
+    ///
+    /// # Panics
+    /// If it was dropped and not stacked again ([`Self::restack`]).
+    pub fn matrix(&self) -> &ColMajorMatrix<F> {
+        self.matrix
+            .as_ref()
+            .expect("the stacked matrix of this commitment was dropped; restack the traces")
+    }
+
+    /// Whether the stacked matrix is held.
+    pub fn has_matrix(&self) -> bool {
+        self.matrix.is_some()
+    }
+
+    /// Frees the stacked matrix and the codeword, keeping the layout and the digest layers.
+    pub fn drop_matrices(&mut self) {
+        self.matrix = None;
+        self.tree.drop_codeword();
+    }
+
+    /// Gives the data back the stacked matrix of the traces it was committed over: the caller
+    /// stacks them as the commit did.
+    pub fn restack(&mut self, matrix: ColMajorMatrix<F>) {
+        self.matrix = Some(matrix);
+    }
+}
+
+impl<F, Digest: Clone> CpuStackedPcsData<F, Digest> {
     /// Returns the root of the Merkle tree.
     pub fn commit(&self) -> Result<Digest, StackedPcsError> {
         self.tree.root()

@@ -36,8 +36,8 @@ func ConstraintsPath() string {
 	return "constraints.json"
 }
 
-// AllowUnpinnedSetupEnv names the variable that lets a Groth16 setup run on MLE wrap constraints
-// that pin no whitelist root. For tests only.
+// AllowUnpinnedSetupEnv names the variable that lets a setup, Groth16 or PLONK, run on MLE wrap
+// constraints that pin no whitelist root. For tests only.
 const AllowUnpinnedSetupEnv = "PICO_GNARK_ALLOW_UNPINNED_SETUP"
 
 // AssertVkRootOpcode asserts the vk_root public-value limbs, args[0], equal the whitelist root,
@@ -102,10 +102,10 @@ func parseVkRootArgs(raw json.RawMessage) ([]uint32, error) {
 	return root, nil
 }
 
-// SetupVkRoot is the whitelist root a Groth16 setup over the MLE wrap constraints at path
-// attests. Constraints that pin none are refused unless allowUnpinned is set: keys made from them
-// verify a wrap of a recursion tree of any program with the same layout, since every in-circuit
-// membership check is then against a root the prover chose.
+// SetupVkRoot is the whitelist root a setup, Groth16 or PLONK, over the MLE wrap constraints at
+// path attests. Constraints that pin none are refused unless allowUnpinned is set: keys made
+// from them verify a wrap of a recursion tree of any program with the same layout, since every
+// in-circuit membership check is then against a root the prover chose.
 func SetupVkRoot(path string, allowUnpinned bool) ([]uint32, error) {
 	root, err := ConstraintsVkRoot(path)
 	if err != nil || root != nil {

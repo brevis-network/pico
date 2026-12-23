@@ -269,8 +269,9 @@ func newWitness(inputs utils.WitnessInput) (full witness.Witness, public witness
 	return full, public, err
 }
 
-// checkCircuitAgainstManifest refuses a constraints file whose hash is not the manifest's. Keys
-// with no manifest beside them predate it; they are used with a warning.
+// checkCircuitAgainstManifest refuses a constraints file whose hash is not the manifest's, and
+// keys that the manifest says are for another proof system. Keys with no manifest beside them
+// predate it; they are used with a warning.
 func checkCircuitAgainstManifest() error {
 	path := os.Getenv("MANIFEST_PATH")
 	if path == "" {
@@ -282,6 +283,9 @@ func checkCircuitAgainstManifest() error {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := manifest.CheckSystem(utils.SystemGroth16); err != nil {
 		return err
 	}
 	constraints := os.Getenv("CONSTRAINTS_JSON")

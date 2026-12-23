@@ -2461,13 +2461,17 @@ impl RiscvMachine {
             "GPU MLE proving requires the shared pico memory pool; call `init_mle_gpu_pool` \
              for this card at process entry"
         );
-        #[allow(unused_mut)]
         let mut engine: Engine =
             StarkEngine::new(riscv_params_with_128_bits_security(log_stacked_height));
         // Do not cache the RS codeword: at 2^22 it holds ~9.2GiB resident that would OOM a 32GB
         // card, and WHIR simply recomputes it from the traces (~0.1s/chunk).
         #[cfg(feature = "cuda")]
         engine.device_mut().set_cache_rs_code_matrix(false);
+        // The CPU device, likewise, keeps neither a chunk's stacked matrix nor its codeword from
+        // the commit to the opening, where it stacks and encodes them again: while the chunk's
+        // constraints are proved they would hold three times the chunk's stacked cells.
+        #[cfg(not(feature = "cuda"))]
+        engine.device_mut().set_keep_commit_matrices(false);
         let t_keygen = Instant::now();
         let (pk, vk) = keygen_reusing(&engine, &airs, log_stacked_height, bucket);
         ledger::add_setup(ledger::Setup::Keygen, t_keygen.elapsed());
@@ -4026,6 +4030,19 @@ mod tests {
                 air_id: air_id::PROGRAM
             })
         ));
+    }
+
+    /// A CPU machine's device frees a chunk's stacked matrix and codeword between the commit
+    /// and the opening. Every proof is the same if `from_airs` stops asking for that.
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn a_cpu_machine_does_not_keep_a_chunks_commit_matrices() {
+        let _keygen = KEYGEN_REUSE_TEST_LOCK
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let airs = mle_riscv_air_refs(Arc::new(test_program()), false);
+        let machine = RiscvMachine::from_airs(airs, 20, false).expect("riscv keygen");
+        assert!(!machine.engine.device().keeps_commit_matrices());
     }
 
     /// A single dummy AIR through the full production chain: keygen → prove → codec round-trip →

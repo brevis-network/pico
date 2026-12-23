@@ -237,6 +237,11 @@ release step, whose inputs are the root file's `MLE_VK_ROOT` line and the soundn
 key. The soundness manifest records the root the test keys in `contracts/test/dev` were set up
 under, beside the shipped root.
 
+PLONK keys follow the wrap circuit too: a new root, or a new embed key, means a new PLONK setup
+(`pico-gnark -system plonk -cmd setup`, from the same SRS directory), and the `circuit_sha256`
+and `vk` SHA-256 that [`gnark/README.md`](../gnark/README.md#plonk) gives for the shipped
+whitelist have to be replaced by the new setup's.
+
 ## Refitting the ladder
 
 Changing the core ladder (`MLE_CORE_LADDER`) is a shape table change and goes through the

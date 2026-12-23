@@ -270,7 +270,7 @@ where
                     .iter()
                     .map(|tv| {
                         debug_assert_eq!(tv.slice.log_height(), log_height);
-                        let q = &stacked_per_commit[tv.com_idx].matrix;
+                        let q = stacked_per_commit[tv.com_idx].matrix();
                         let s = tv.slice;
                         &q.column(s.col_idx)[s.row_idx..s.row_idx + s.len(l_skip)]
                     })
@@ -415,7 +415,7 @@ where
         self.q_evals = self
             .stacked_per_commit
             .iter()
-            .map(|d| fold_ple_evals_cpu(l_skip, &d.matrix, u_0))
+            .map(|d| fold_ple_evals_cpu(l_skip, d.matrix(), u_0))
             .collect_vec();
         let eq_uni_u0r0 = eval_eq_uni(l_skip, u_0, r_0);
         let eq_uni_u0r0_rot = eval_eq_uni(l_skip, u_0, r_0 * omega_skip);

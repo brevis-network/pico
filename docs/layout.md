@@ -65,8 +65,8 @@ pico-gpu checkout, pass a `[patch]` on the command line instead of editing `Carg
   interpreter.
 - `perf/bench_apps`: a separate workspace with the benchmark guests (fibonacci, reth, tendermint).
 - `perf/bench_data`: the ELFs and block inputs the benchmarks and tests run.
-- `gnark`: the Go Groth16 layer for the wrap-phase artifacts (`pico-gnark`), and its Dockerfile;
-  see [`gnark/README.md`](../gnark/README.md).
+- `gnark`: the Go layer for the wrap-phase artifacts (`pico-gnark`), Groth16 by default and
+  PLONK with `-system plonk`, and its Dockerfile; see [`gnark/README.md`](../gnark/README.md).
 - `contracts`: the Solidity verifier (`PicoVerifier`, `IPicoVerifier`) with Foundry tests and a Groth16
   verifier from a test setup; see [`contracts/README.md`](../contracts/README.md).
 - `audits`: third-party security review reports.

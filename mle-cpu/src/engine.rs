@@ -56,6 +56,14 @@ pub struct KoalaBearPoseidon2CpuEngine<TS = KbCpuTranscript> {
     _transcript: PhantomData<TS>,
 }
 
+impl<TS> KoalaBearPoseidon2CpuEngine<TS> {
+    /// The device, to set it up before proving: the proving of this engine runs on a copy of it
+    /// as it is when the proof starts.
+    pub fn device_mut(&mut self) -> &mut CpuDevice<SC> {
+        &mut self.device
+    }
+}
+
 impl<TS> StarkEngine for KoalaBearPoseidon2CpuEngine<TS>
 where
     TS: FiatShamirTranscript<SC> + From<Poseidon2KoalaBear<WIDTH>>,

@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# The gnark half of the EVM path: `pico-gnark` (setup, prove, verify, solve, exportSolidity; the
+# The gnark half of the EVM path: `pico-gnark` (setup, prove, verify, solve, exportSolidity, for
+# Groth16 or with `-system plonk`; srsIgnition and srsUnsafeTest for a PLONK SRS directory; the
 # entrypoint) and `pico-gnark-server`, with the KoalaBear field library their hints call into.
 # Built from the repository root, since field-ffi is a member of the Rust workspace:
 #
@@ -47,7 +48,11 @@ RUN go build -trimpath -o /out/pico-gnark ./sdk/main \
 
 FROM debian:bookworm-slim
 COPY --from=ffi /src/target/release/libfield_ffi.so /usr/local/lib/
-RUN ldconfig
+# Root certificates: `-cmd srsIgnition` fetches the ceremony's transcripts over HTTPS.
+RUN ldconfig \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=go /out/pico-gnark /out/pico-gnark-server /usr/local/bin/
 # The binaries' default paths are ./data/...: keys mounted at /data are used as they are.
 WORKDIR /

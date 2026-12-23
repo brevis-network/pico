@@ -2,7 +2,7 @@ use crate::{
     compiler::word::Word,
     primitives::consts::{DIGEST_SIZE, MAX_NUM_PVS, PV_DIGEST_NUM_WORDS},
 };
-use p3_field::PrimeCharacteristicRing;
+use p3_field::{Field, PrimeCharacteristicRing};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::{Borrow, BorrowMut},
@@ -58,8 +58,15 @@ pub struct PublicValues<W, T> {
     pub commits: T,
     pub commit_mask: T,
 
-    /// This field is here to ensure that the size of the public values struct is a multiple of 8.
+    /// Zero in emulator records. Field conversion stores the CPU next-PC sum inverse here.
     pub empty: [T; 1],
+}
+
+impl<W, T> PublicValues<W, T> {
+    /// Inverse of the sum of the two CPU next_pc limbs, or zero at HALT.
+    pub(crate) fn next_pc_sum_inv(&self) -> &T {
+        &self.empty[0]
+    }
 }
 
 impl PublicValues<u32, u32> {
@@ -134,6 +141,11 @@ impl<F: PrimeCharacteristicRing> From<PublicValues<u32, u32>> for PublicValues<W
             core::array::from_fn(|i| F::from_u32(deferred_proofs_digest[i]));
 
         let start_pc = start_pc.map(F::from_u32);
+        // Work in the prime subfield so conversion also works for a generic ring F.
+        let pc_sum =
+            F::PrimeSubfield::from_u32(next_pc[0]) + F::PrimeSubfield::from_u32(next_pc[1]);
+        let next_pc_sum_inv =
+            F::from_prime_subfield(pc_sum.try_inverse().unwrap_or(F::PrimeSubfield::ZERO));
         let next_pc = next_pc.map(F::from_u32);
         let exit_code = F::from_u32(exit_code);
         let chunk = F::from_u32(chunk);
@@ -157,7 +169,7 @@ impl<F: PrimeCharacteristicRing> From<PublicValues<u32, u32>> for PublicValues<W
             last_finalize_addr_limbs,
             commits: F::from_u32(commits),
             commit_mask: F::from_u32(commit_mask),
-            empty: [F::ZERO; 1],
+            empty: [next_pc_sum_inv],
         }
     }
 }

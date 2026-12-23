@@ -18,9 +18,10 @@ cd "$(dirname "$0")/.."
 PASS=0
 FAIL=0
 
-STUB_DIR="$(mktemp -d)"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$STUB_DIR" "$WORK"' EXIT
+WORK="$(mktemp -d)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
+STUB_DIR="$WORK/stubs"
+mkdir "$STUB_DIR" || exit 1
 
 # Stub nvidia-smi so card occupancy is an input rather than whatever the host happens to have.
 # BUSY_CARDS reports 8 GiB used; PROC_CARDS reports a compute process with no memory to speak of.
@@ -121,6 +122,16 @@ done
 for n in 1 4 8; do
     out=$(SWEEP_SKIP_MANIFEST=1 CUDA_VISIBLE_DEVICES=0 sweep "$n" "$d")
     check "accepts cards=$n" "cards=$n" "$out"
+done
+
+# The benchmark output records the resolved commit from either Git source syntax.
+fixture="$WORK/gpu-source"
+mkdir -p "$fixture"
+cp sweep_reth_mle.sh "$fixture/"
+for query in rev=6d7c19294069269c4db413071573b44f122fffc4 branch=main; do
+    printf 'source = "git+https://github.com/brevis-network/pico-gpu.git?%s#6d7c19294069269c4db413071573b44f122fffc4"\n' "$query" > "$fixture/Cargo.lock"
+    out=$(cd "$fixture" && SWEEP_SKIP_MANIFEST=1 CUDA_VISIBLE_DEVICES=0,1,2,3 sweep 4 "$d")
+    check "reports the locked pico-gpu commit for ${query%%=*}" "ppg=6d7c19294 " "$out"
 done
 
 # --- card group selection --------------------------------------------------------------------

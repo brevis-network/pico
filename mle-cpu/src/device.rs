@@ -3,8 +3,10 @@
 
 use getset::Getters;
 use itertools::Itertools;
-use p3_field::{ExtensionField, TwoAdicField};
+use p3_field::{ExtensionField, Field, TwoAdicField};
 use p3_matrix::dense::RowMajorMatrix;
+use p3_maybe_rayon::prelude::*;
+use p3_util::log2_strict_usize;
 use pico_mle_core::{
     keygen::types::{merged_preprocessed_mat_indices, MultiStarkProvingKey},
     poly::{
@@ -12,14 +14,12 @@ use pico_mle_core::{
         Squarable,
     },
     proof::{BatchConstraintProof, GkrProof, StackingProof, WhirProof},
+    protocol::stacking::{StackedLayout, StackedPcsError},
     prover::{
-        error::HostProverError,
-        evaluator::InteractionEvalPlan,
-        stacked_pcs::{stacked_matrix, StackedPcsData},
-        stacked_reduction::prove_stacked_opening_reduction,
-        CommittedTraceData, DeviceDataTransporter, DeviceMultiStarkProvingKey,
-        DeviceStarkProvingKey, MultiRapProver, OpeningProver, ProverDevice, ProvingContext,
-        TraceCommitter,
+        error::HostProverError, evaluator::InteractionEvalPlan, stacked_pcs::StackedPcsData,
+        stacked_reduction::prove_stacked_opening_reduction, CommittedTraceData,
+        DeviceDataTransporter, DeviceMultiStarkProvingKey, DeviceStarkProvingKey, MultiRapProver,
+        OpeningProver, ProverDevice, ProvingContext, TraceCommitter,
     },
     FiatShamirTranscript, StarkProtocolConfig, SystemParams,
 };
@@ -37,12 +37,134 @@ use crate::{
 pub struct CpuDevice<SC> {
     #[getset(get = "pub")]
     config: SC,
+    /// See [`Self::set_keep_commit_matrices`].
+    #[new(value = "true")]
+    keep_commit_matrices: bool,
 }
 
 impl<SC: StarkProtocolConfig> CpuDevice<SC> {
     pub fn params(&self) -> &SystemParams {
         self.config.params()
     }
+
+    /// Whether [`TraceCommitter::commit`] keeps the stacked matrix and its codeword in the data
+    /// it returns. On by default: the data then opens on its own, which a table committed apart
+    /// from a prove needs (a cached main).
+    ///
+    /// Off, a commit returns the layout and the tree's digest layers alone, and frees the
+    /// stacked matrix and the codeword once the rows are hashed. That is for a device whose
+    /// commits are a prove's common main: [`OpeningProver::prove_openings`] is handed the
+    /// traces again, stacks them again and encodes the codeword when it opens rows of it.
+    /// Between the two, while the constraints are proved, the matrices are not read, and they
+    /// are three times the stacked cells at `log_blowup = 1`. The GPU device drops the same two
+    /// (`cache_stacked_matrix`, `cache_rs_code_matrix`). The proof is the same either way.
+    pub fn set_keep_commit_matrices(&mut self, keep: bool) {
+        self.keep_commit_matrices = keep;
+    }
+
+    /// [`Self::set_keep_commit_matrices`]'s setting.
+    pub fn keeps_commit_matrices(&self) -> bool {
+        self.keep_commit_matrices
+    }
+}
+
+/// Rows a task of [`stack_row_major`] transposes: its writes, a column's worth of this many
+/// cells for every column of the trace, stay in cache while the rows are read in order.
+const STACK_ROWS_PER_TASK: usize = 1 << 10;
+
+/// The stacked matrix `Q_T` of `traces` and its layout: what
+/// [`stacked_matrix`](pico_mle_core::prover::stacked_pcs::stacked_matrix) builds from the
+/// traces' column-major copies, built from the row-major traces themselves. The traces must be
+/// in the same height-sorted order.
+///
+/// A layout places a trace's columns one after another, each in a slot of its lifted height, so
+/// a trace's part of the stacked matrix is the trace transposed, and the stacked matrix is those
+/// parts end to end. Each trace is transposed a block of rows at a time, the blocks in parallel.
+#[instrument(name = "stacked_matrix", skip_all)]
+pub(crate) fn stack_row_major<F: Field>(
+    l_skip: usize,
+    n_stack: usize,
+    traces: &[&RowMajorMatrix<F>],
+) -> Result<(ColMajorMatrix<F>, StackedLayout), StackedPcsError> {
+    // A trace has columns: its height is read off them, as the column-major copy read it.
+    let heights = traces
+        .iter()
+        .map(|trace| trace.values.len() / trace.width)
+        .collect_vec();
+    let sorted_meta = traces
+        .iter()
+        .zip(&heights)
+        .map(|(trace, &height)| (trace.width, log2_strict_usize(height)))
+        .collect_vec();
+    let layout = StackedLayout::new(l_skip, l_skip + n_stack, sorted_meta)?;
+    let total_cells: usize = traces
+        .iter()
+        .zip(&heights)
+        .map(|(trace, &height)| height.max(1 << l_skip) * trace.width)
+        .sum();
+    let height = 1usize << (l_skip + n_stack);
+    let width = total_cells.div_ceil(height);
+    let mut q_mat = F::zero_vec(
+        width
+            .checked_mul(height)
+            .ok_or(StackedPcsError::StackedMatrixOverflow)?,
+    );
+
+    // Each trace's part, in the layout's order: its columns' slots are contiguous.
+    let mut rest = q_mat.as_mut_slice();
+    let mut handed_out = 0;
+    let mut parts = Vec::with_capacity(traces.len());
+    for (mat_idx, (trace, &trace_height)) in traces.iter().zip(&heights).enumerate() {
+        let first = &layout.sorted_cols[layout.mat_starts[mat_idx]].slice;
+        let slot = first.len(l_skip);
+        assert_eq!(
+            first.col_idx * height + first.row_idx,
+            handed_out,
+            "the layout places the traces end to end"
+        );
+        let (part, tail) = rest.split_at_mut(slot * trace.width);
+        rest = tail;
+        handed_out += slot * trace.width;
+        parts.push((*trace, trace_height, slot, first.stride(l_skip), part));
+    }
+    parts
+        .into_par_iter()
+        .for_each(|(trace, trace_height, slot, stride, part)| {
+            let w = trace.width;
+            if stride != 1 {
+                // Shorter than `2^l_skip`: a handful of rows, written with a stride.
+                for (c, column) in part.chunks_exact_mut(slot).enumerate() {
+                    for r in 0..trace_height {
+                        column[r * stride] = trace.values[r * w + c];
+                    }
+                }
+                return;
+            }
+            // `blocks[b][c]` is column `c`'s rows of block `b`.
+            let mut columns = part
+                .chunks_exact_mut(slot)
+                .map(|column| column.chunks_mut(STACK_ROWS_PER_TASK))
+                .collect_vec();
+            let blocks = (0..slot.div_ceil(STACK_ROWS_PER_TASK))
+                .map(|_| {
+                    columns
+                        .iter_mut()
+                        .map(|column| column.next().expect("a block of every column"))
+                        .collect_vec()
+                })
+                .collect_vec();
+            blocks
+                .into_par_iter()
+                .zip(trace.values.par_chunks(STACK_ROWS_PER_TASK * w))
+                .for_each(|(mut block, rows)| {
+                    for (r, row) in rows.chunks_exact(w).enumerate() {
+                        for (column, &value) in block.iter_mut().zip(row) {
+                            column[r] = value;
+                        }
+                    }
+                });
+        });
+    Ok((ColMajorMatrix::new(q_mat, width), layout))
 }
 
 impl<SC, TS> ProverDevice<CpuBackend<SC>, TS> for CpuDevice<SC>
@@ -68,15 +190,9 @@ where
         &self,
         traces: &[&RowMajorMatrix<SC::F>],
     ) -> Result<(SC::Digest, CpuStackedPcsData<SC::F, SC::Digest>), Self::Error> {
-        // Convert row-major to col-major for stacking commitment
-        let col_major_traces: Vec<ColMajorMatrix<SC::F>> = traces
-            .iter()
-            .map(|rm| ColMajorMatrix::from_row_major(rm))
-            .collect();
-        let col_major_refs: Vec<&ColMajorMatrix<SC::F>> = col_major_traces.iter().collect();
-
         let params = self.params();
-        let (q_trace, layout) = stacked_matrix(params.l_skip, params.n_stack, &col_major_refs)?;
+        // Stacked straight from the row-major traces: no column-major copy of them is made.
+        let (q_trace, layout) = stack_row_major(params.l_skip, params.n_stack, traces)?;
         let tree = rs_encode_and_merkle_cpu(
             self.config().hasher(),
             params.l_skip,
@@ -85,7 +201,10 @@ where
             1 << params.k_whir(),
         );
         let root = tree.root()?;
-        let data = CpuStackedPcsData::new(layout, q_trace, tree);
+        let mut data = CpuStackedPcsData::new(layout, q_trace, tree);
+        if !self.keep_commit_matrices {
+            data.drop_matrices();
+        }
         Ok((root, data))
     }
 }
@@ -133,12 +252,33 @@ where
         transcript: &mut TS,
         mpk: &DeviceMultiStarkProvingKey<CpuBackend<SC>>,
         ctx: ProvingContext<CpuBackend<SC>>,
-        common_main_pcs_data: CpuStackedPcsData<SC::F, SC::Digest>,
+        mut common_main_pcs_data: CpuStackedPcsData<SC::F, SC::Digest>,
         r: Vec<SC::EF>,
     ) -> Result<(StackingProof<SC>, WhirProof<SC>), Self::Error> {
         let params = self.params();
 
         let (pre_cached_pcs_data_per_commit, need_rot_per_commit) = mpk.opening_prologue(&ctx);
+
+        // A commit that did not keep its stacked matrix (`set_keep_commit_matrices`) is given it
+        // back from the traces it was made over, stacked as the commit stacked them: `ctx` is in
+        // the order the commit saw.
+        if !common_main_pcs_data.has_matrix() {
+            let traces = ctx
+                .common_main_traces()
+                .map(|(_, trace)| trace)
+                .collect_vec();
+            let (q_trace, layout) = stack_row_major(params.l_skip, params.n_stack, &traces)?;
+            assert_eq!(
+                layout.sorted_cols.len(),
+                common_main_pcs_data.layout.sorted_cols.len(),
+                "the traces stack as they were committed"
+            );
+            common_main_pcs_data.restack(q_trace);
+        }
+        // The opening reads the stacked matrices, not the traces: the prologue took the
+        // preprocessed and cached data it needs, so the traces go before the reduction's and
+        // WHIR's own buffers come.
+        drop(ctx);
 
         let mut stacked_per_commit = vec![&common_main_pcs_data];
         for data in &pre_cached_pcs_data_per_commit {
@@ -166,7 +306,7 @@ where
         // Convert to col-major for WHIR
         let committed_mats = std::iter::once(&common_main_pcs_data)
             .chain(pre_cached_pcs_data_per_commit.iter().map(|d| d.as_ref()))
-            .map(|d| (&d.matrix, &d.tree))
+            .map(|d| (d.matrix(), &d.tree))
             .collect_vec();
 
         let whir_proof = crate::whir::prove_whir_opening_cpu::<SC, _>(
@@ -336,7 +476,9 @@ mod tests {
             matrix::ColMajorMatrix, ntt::TwiddleDft, Mle, Squarable,
         },
         prover::{stacked_pcs::stacked_commit, DeviceDataTransporter},
-        test_utils::{test_system_params_small, InteractionsFixture11, TestFixture},
+        test_utils::{
+            test_system_params_small, InteractionsFixture11, MixtureFixture, TestFixture,
+        },
         verifier::whir::verify_whir_opening,
         StarkEngine, StarkProtocolConfig,
     };
@@ -359,6 +501,157 @@ mod tests {
             let cpu_proof = fixture.prove(&cpu_engine, &pk);
             ref_engine.verify(&vk, &ref_proof).unwrap();
             cpu_engine.verify(&vk, &cpu_proof).unwrap();
+        }
+    }
+
+    /// A device that does not keep a commit's stacked matrix and codeword proves what one that
+    /// keeps them proves, field element for field element: the opening stacks the same traces
+    /// and encodes the same codeword again. Without proof of work, which is searched in
+    /// parallel and may settle on another witness, a proof is a function of its inputs.
+    #[test]
+    fn a_proof_is_the_same_whether_or_not_the_commit_keeps_its_matrices() {
+        let mut params = test_system_params_small(2, 5, 3);
+        params.logup.pow_bits = 0;
+        params.whir.mu_pow_bits = 0;
+        params.whir.folding_pow_bits = 0;
+        params.whir.query_phase_pow_bits = 0;
+        let keeping: KoalaBearPoseidon2CpuEngine = StarkEngine::new(params.clone());
+        let mut dropping: KoalaBearPoseidon2CpuEngine = StarkEngine::new(params);
+        assert!(dropping.device().keeps_commit_matrices());
+        dropping.device_mut().set_keep_commit_matrices(false);
+
+        let fixture = InteractionsFixture11;
+        let (pk, vk) = fixture.keygen(&keeping);
+        let kept = fixture.prove(&keeping, &pk);
+        let dropped = fixture.prove(&dropping, &pk);
+        keeping.verify(&vk, &dropped).unwrap();
+        assert_eq!(kept, dropped);
+
+        // Several AIRs, with preprocessed and cached traces beside a common main whose stacked
+        // matrix has more columns than one batch of the encoding.
+        let mixture = MixtureFixture::standard(5, keeping.config().clone());
+        let stacked_height = 1 << (keeping.params().l_skip + keeping.params().n_stack);
+        let common_main_cells: usize = mixture
+            .generate_proving_ctx()
+            .common_main_traces()
+            .map(|(_, trace)| trace.values.len())
+            .sum();
+        assert!(common_main_cells > crate::merkle::ENCODE_COLUMN_BATCH * stacked_height);
+        let (pk, vk) = mixture.keygen(&keeping);
+        let kept = mixture.prove(&keeping, &pk);
+        let dropped = mixture.prove(&dropping, &pk);
+        keeping.verify(&vk, &dropped).unwrap();
+        assert_eq!(kept, dropped);
+    }
+
+    /// The same with a cached main beside the common main: the cached data is committed apart
+    /// from the prove and keeps its matrices, the common main's are dropped and had again.
+    #[test]
+    fn a_proof_with_cached_mains_is_the_same_without_the_common_mains_matrices() {
+        use pico_mle_core::test_utils::CachedFixture11;
+
+        let mut params = test_system_params_small(2, 5, 3);
+        params.logup.pow_bits = 0;
+        params.whir.mu_pow_bits = 0;
+        params.whir.folding_pow_bits = 0;
+        params.whir.query_phase_pow_bits = 0;
+        let keeping: KoalaBearPoseidon2CpuEngine = StarkEngine::new(params.clone());
+        let mut dropping: KoalaBearPoseidon2CpuEngine = StarkEngine::new(params);
+        dropping.device_mut().set_keep_commit_matrices(false);
+
+        let fixture = CachedFixture11 {
+            config: keeping.config().clone(),
+        };
+        let (pk, vk) = fixture.keygen(&keeping);
+        let kept = fixture.prove(&keeping, &pk);
+        let dropped = fixture.prove(&dropping, &pk);
+        keeping.verify(&vk, &dropped).unwrap();
+        assert_eq!(kept, dropped);
+    }
+
+    /// A commit that does not keep its matrices returns the root, the layout and the digest
+    /// layers of one that does, and nothing to open rows from until it is restacked.
+    #[test]
+    fn a_commit_without_its_matrices_keeps_the_root_and_the_paths() {
+        use pico_mle_core::prover::TraceCommitter;
+
+        let params = test_system_params_small(2, 4, 2);
+        let engine: KoalaBearPoseidon2CpuEngine = StarkEngine::new(params);
+        let keeping = engine.device().clone();
+        let mut dropping = keeping.clone();
+        dropping.set_keep_commit_matrices(false);
+
+        let traces = stacking_traces(2, 4);
+        let traces = traces.iter().collect::<Vec<_>>();
+        let (kept_root, kept) = keeping.commit(&traces).unwrap();
+        let (dropped_root, mut dropped) = dropping.commit(&traces).unwrap();
+        assert_eq!(kept_root, dropped_root);
+        assert!(kept.has_matrix() && kept.tree.codeword().is_some());
+        assert!(!dropped.has_matrix() && dropped.tree.codeword().is_none());
+        assert_eq!(kept.tree.digest_layers(), dropped.tree.digest_layers());
+
+        // Restacked and encoded again, it opens the rows the kept one opens.
+        let (q_trace, _) = super::stack_row_major(2, 4, &traces).unwrap();
+        dropped.restack(q_trace);
+        assert_eq!(kept.matrix().values, dropped.matrix().values);
+        let codeword = crate::merkle::rs_encode_cpu(2, 1, dropped.matrix());
+        for query in 0..kept.tree.query_stride() {
+            assert_eq!(
+                kept.tree.get_opened_rows(query).unwrap(),
+                dropped.tree.get_opened_rows_from(&codeword, query).unwrap()
+            );
+            assert_eq!(
+                kept.tree.query_merkle_proof(query).unwrap(),
+                dropped.tree.query_merkle_proof(query).unwrap()
+            );
+        }
+    }
+
+    /// Row-major traces in stacking order for a stack of `2^(l_skip + n_stack)` rows: one of the
+    /// full height, one a quarter of it, one of `2^l_skip` rows, and two shorter than that,
+    /// which are written with a stride.
+    fn stacking_traces(l_skip: usize, n_stack: usize) -> Vec<p3_matrix::dense::RowMajorMatrix<F>> {
+        let full = l_skip + n_stack;
+        [
+            (full, 3),
+            (full - 2, 5),
+            (l_skip, 2),
+            (l_skip - 1, 4),
+            (0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(k, (log_height, width))| {
+            let values = (0..(width << log_height) as u32)
+                .map(|v| F::from_u32(v * 7 + 1000 * k as u32 + 1))
+                .collect();
+            p3_matrix::dense::RowMajorMatrix::new(values, width)
+        })
+        .collect()
+    }
+
+    /// `stack_row_major` builds the stacked matrix and the layout `stacked_matrix` builds from
+    /// the traces' column-major copies, short traces and several blocks of rows included.
+    #[test]
+    fn stacking_row_major_traces_gives_the_column_major_stacking() {
+        use pico_mle_core::{poly::matrix::MatrixDimensions, prover::stacked_pcs::stacked_matrix};
+
+        // The second geometry's tallest traces take several blocks of rows each.
+        for (l_skip, n_stack) in [(2, 4), (4, 9)] {
+            assert!((n_stack == 4) || (1 << (l_skip + n_stack - 2)) > super::STACK_ROWS_PER_TASK);
+            let traces = stacking_traces(l_skip, n_stack);
+            let col_major = traces
+                .iter()
+                .map(ColMajorMatrix::from_row_major)
+                .collect::<Vec<_>>();
+            let (expected, expected_layout) =
+                stacked_matrix(l_skip, n_stack, &col_major.iter().collect::<Vec<_>>()).unwrap();
+            let (stacked, layout) =
+                super::stack_row_major(l_skip, n_stack, &traces.iter().collect::<Vec<_>>())
+                    .unwrap();
+            assert_eq!(stacked.width(), expected.width());
+            assert_eq!(stacked.values, expected.values);
+            assert_eq!(format!("{layout:?}"), format!("{expected_layout:?}"));
         }
     }
 
@@ -610,10 +903,9 @@ mod tests {
         assert_whir_roundtrip(0, 3, 1);
     }
 
-    /// A global-LogUp group proof made by this backend. It is the backend's only end-to-end
-    /// proof over cached main traces (the riscv driver has none) and its only proof in the
-    /// external LogUp challenge mode. The verifier accepts it and reads off the same fractional
-    /// sum as off the reference backend's proof of the same tables.
+    /// A global-LogUp group proof made by this backend: a proof over cached main traces, and the
+    /// backend's only proof in the external LogUp challenge mode. The verifier accepts it and
+    /// reads off the same fractional sum as off the reference backend's proof of the same tables.
     #[test]
     fn group_proof_agrees_with_the_reference_backend() {
         use p3_field::BasedVectorSpace;

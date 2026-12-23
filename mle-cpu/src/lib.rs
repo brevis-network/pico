@@ -6,7 +6,7 @@
 //! via plonky3's `PackedField`.
 //!
 //! At PCS boundaries (trace commitment, WHIR opening), the row-major matrices are
-//! converted to column-major format, which is a one-time cost.
+//! stacked into a column-major matrix.
 //!
 //! It is a plug-in over the [`pico_mle_core`] prover HAL, which owns the protocol contract and the
 //! column-major [`ReferenceDevice`](pico_mle_core::prover::ReferenceDevice) this device is

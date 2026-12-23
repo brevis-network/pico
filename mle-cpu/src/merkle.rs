@@ -26,9 +26,16 @@ use tracing::instrument;
 /// `rows_per_query > 1`).  The `digest_layers` are built exactly as in
 /// [`ColMajorMerkleTree`](pico_mle_core::prover::stacked_pcs::ColMajorMerkleTree), so
 /// proof construction and verification are identical.
+///
+/// The codeword is twice the committed matrix or more, and between the commit and the query
+/// phase that opens rows of it nothing reads it: only the digest layers are. A tree may
+/// therefore be held without it ([`Self::drop_codeword`]); whoever opens rows then encodes the
+/// committed matrix again ([`rs_encode_cpu`]) and reads them from that
+/// ([`Self::get_opened_rows_from`]).
 #[derive(Clone, Debug)]
 pub struct CpuMerkleTree<F, Digest> {
-    pub(crate) backing_matrix: RowMajorMatrix<F>,
+    /// `None` once dropped: see the type's docs.
+    pub(crate) backing_matrix: Option<RowMajorMatrix<F>>,
     pub(crate) digest_layers: Vec<Vec<Digest>>,
     pub(crate) rows_per_query: usize,
 }
@@ -56,15 +63,31 @@ impl<F, Digest> CpuMerkleTree<F, Digest> {
         rows_per_query: usize,
     ) -> Self {
         Self {
-            backing_matrix,
+            backing_matrix: Some(backing_matrix),
             digest_layers,
             rows_per_query,
         }
     }
 
     /// Returns a reference to the row-major codeword matrix.
+    ///
+    /// # Panics
+    /// If the codeword was dropped ([`Self::drop_codeword`]).
     pub fn backing_matrix(&self) -> &RowMajorMatrix<F> {
-        &self.backing_matrix
+        self.backing_matrix
+            .as_ref()
+            .expect("the codeword of this tree was dropped; encode the committed matrix again")
+    }
+
+    /// The row-major codeword matrix, unless it was dropped.
+    pub fn codeword(&self) -> Option<&RowMajorMatrix<F>> {
+        self.backing_matrix.as_ref()
+    }
+
+    /// Frees the codeword and keeps the digest layers: the root and the authentication paths
+    /// are still served, and rows are opened from a codeword the caller encodes again.
+    pub fn drop_codeword(&mut self) {
+        self.backing_matrix = None;
     }
 
     /// Returns a reference to the digest layers.
@@ -127,6 +150,16 @@ impl<F: Copy, Digest> CpuMerkleTree<F, Digest> {
     /// Because the backing matrix is row-major, each row is a contiguous slice —
     /// no scatter-gather is needed (unlike the column-major variant).
     pub fn get_opened_rows(&self, index: usize) -> Result<Vec<Vec<F>>, StackedPcsError> {
+        self.get_opened_rows_from(self.backing_matrix(), index)
+    }
+
+    /// [`Self::get_opened_rows`] read from `codeword`, which must be the codeword this tree was
+    /// built over: for a tree whose own copy was dropped.
+    pub fn get_opened_rows_from(
+        &self,
+        codeword: &RowMajorMatrix<F>,
+        index: usize,
+    ) -> Result<Vec<Vec<F>>, StackedPcsError> {
         let query_stride = self.query_stride();
         if index >= query_stride {
             return Err(StackedPcsError::MerkleTreeOpenedRowsOutOfBounds {
@@ -135,20 +168,33 @@ impl<F: Copy, Digest> CpuMerkleTree<F, Digest> {
             });
         }
 
-        let width = self.backing_matrix.width;
-        let height = self.backing_matrix.values.len() / width;
+        let width = codeword.width;
+        let height = codeword.values.len() / width;
         let mut rows = Vec::with_capacity(self.rows_per_query);
         for t in 0..self.rows_per_query {
             let row_idx = t * query_stride + index;
             if row_idx < height {
                 let start = row_idx * width;
-                rows.push(self.backing_matrix.values[start..start + width].to_vec());
+                rows.push(codeword.values[start..start + width].to_vec());
             } else {
                 // Padding row for matrices whose height is not a power of two.
                 rows.push(vec![]);
             }
         }
         Ok(rows)
+    }
+}
+
+impl<F: Copy, Digest: Copy + PartialEq> CpuMerkleTree<F, Digest> {
+    /// Whether `rows`, as [`Self::get_opened_rows_from`] returns them for `index`, hash to the
+    /// digest this tree holds for that query: the digest the verifier recomputes from the opened
+    /// rows before it walks the authentication path.
+    pub fn opened_rows_match<H>(&self, hasher: &H, rows: &[Vec<F>], index: usize) -> bool
+    where
+        H: MerkleHasher<F = F, Digest = Digest>,
+    {
+        let leaves = rows.iter().map(|row| hasher.hash_slice(row)).collect();
+        self.digest_layers[0].get(index) == Some(&hasher.tree_compress(leaves))
     }
 }
 
@@ -175,6 +221,74 @@ where
         .collect()
 }
 
+/// Columns converted to coefficients at a time by [`rs_encode_cpu`], at most. Each is one more
+/// column of the codeword's height held beside the codeword while it is filled.
+pub(crate) const ENCODE_COLUMN_BATCH: usize = 32;
+
+/// The Reed-Solomon codeword of `eval_matrix`, row-major: column `j` holds the codeword of the
+/// prismalinear extension whose evaluations are column `j` of `eval_matrix`, at rate
+/// `2^-log_blowup`. A function of the matrix alone, so a codeword that was dropped after its
+/// rows were hashed is had again by calling this on the same matrix.
+///
+/// The coefficients are written into the codeword's own buffer a batch of columns at a time
+/// ([`ENCODE_COLUMN_BATCH`]), so the encoding holds the codeword and one batch, not the
+/// codeword and a second copy of it.
+#[instrument(name = "rs_encode_cpu", skip_all)]
+pub(crate) fn rs_encode_cpu<F>(
+    l_skip: usize,
+    log_blowup: usize,
+    eval_matrix: &ColMajorMatrix<F>,
+) -> RowMajorMatrix<F>
+where
+    F: TwoAdicField + Ord + 'static,
+{
+    use p3_dft::Radix2DitParallel;
+    use p3_matrix::dense::RowMajorMatrix as P3RowMajorMatrix;
+
+    let height = eval_matrix.height();
+    let codeword_height = height.checked_shl(log_blowup as u32).unwrap();
+    let width = eval_matrix.width();
+    let twiddles = TwiddleDft::new(l_skip);
+
+    // Phases 1 and 2: PLE evaluations to coefficients, a batch of columns in parallel, each
+    // batch then written into its columns of the row-major coefficient matrix. A column's
+    // coefficients fill the first `height` rows; the rows below stay zero.
+    let mut rm_values = F::zero_vec(codeword_height * width);
+    tracing::info_span!("eval_to_coeff_phase").in_scope(|| {
+        // The rows below the coefficients are written too, here and in parallel: a zeroed
+        // allocation's pages are mapped when they are first written, and the DFT below, whose
+        // first pass permutes rows, would otherwise be what maps half the codeword.
+        rm_values[height * width..]
+            .par_chunks_mut(1 << 18)
+            .for_each(|rows| rows.fill(F::ZERO));
+        let batch = ENCODE_COLUMN_BATCH.min(width.max(1));
+        for (batch_idx, columns) in eval_matrix.values.chunks(height * batch).enumerate() {
+            let coeff_vecs: Vec<Vec<F>> = columns
+                .par_chunks_exact(height)
+                .map(|column_evals| eval_to_coeff_rs_message_with_twiddles(column_evals, &twiddles))
+                .collect();
+            let first = batch_idx * batch;
+            rm_values[..height * width]
+                .par_chunks_exact_mut(width)
+                .enumerate()
+                .for_each(|(i, row)| {
+                    for (j, col) in coeff_vecs.iter().enumerate() {
+                        row[first + j] = col[i];
+                    }
+                });
+        }
+    });
+    let rm_mat = P3RowMajorMatrix::new(rm_values, width);
+
+    // Phase 3: Batch DFT — single level of rayon parallelism + SIMD butterflies.
+    tracing::info_span!("dft_batch").in_scope(|| {
+        use p3_matrix::Matrix as _;
+        Radix2DitParallel::default()
+            .dft_batch(rm_mat)
+            .to_row_major_matrix()
+    })
+}
+
 /// Fused RS encoding + Merkle tree construction with RowMajor backing.
 ///
 /// Eliminates the Phase 6 transpose to col-major that the reference implementation requires,
@@ -191,49 +305,10 @@ where
     F: TwoAdicField + Ord + 'static,
     H: MerkleHasher<F = F>,
 {
-    use p3_dft::Radix2DitParallel;
-    use p3_matrix::dense::RowMajorMatrix as P3RowMajorMatrix;
-
-    let height = eval_matrix.height();
-    let codeword_height = height.checked_shl(log_blowup as u32).unwrap();
     let width = eval_matrix.width();
-    let twiddles = TwiddleDft::new(l_skip);
-
-    // Phase 1: Convert PLE evaluations to coefficients (parallel per column).
-    let coeff_vecs: Vec<Vec<F>> = tracing::info_span!("eval_to_coeff_phase").in_scope(|| {
-        eval_matrix
-            .values
-            .par_chunks_exact(height)
-            .map(|column_evals| {
-                let mut coeffs = eval_to_coeff_rs_message_with_twiddles(column_evals, &twiddles);
-                coeffs.resize(codeword_height, F::ZERO);
-                coeffs
-            })
-            .collect()
-    });
-
-    // Phase 2: Transpose column vectors into a RowMajorMatrix for batch DFT.
-    let rm_mat: P3RowMajorMatrix<F> = tracing::info_span!("transpose_to_rm").in_scope(|| {
-        let mut rm_values = F::zero_vec(codeword_height * width);
-        rm_values
-            .par_chunks_exact_mut(width)
-            .enumerate()
-            .for_each(|(i, row)| {
-                for (j, col) in coeff_vecs.iter().enumerate() {
-                    row[j] = col[i];
-                }
-            });
-        P3RowMajorMatrix::new(rm_values, width)
-    });
-    drop(coeff_vecs);
-
-    // Phase 3: Batch DFT — single level of rayon parallelism + SIMD butterflies.
-    let rm_result = tracing::info_span!("dft_batch").in_scope(|| {
-        use p3_matrix::Matrix as _;
-        Radix2DitParallel::default()
-            .dft_batch(rm_mat)
-            .to_row_major_matrix()
-    });
+    let codeword_height = eval_matrix.height().checked_shl(log_blowup as u32).unwrap();
+    // Phases 1 to 3: the codeword.
+    let rm_result = rs_encode_cpu(l_skip, log_blowup, eval_matrix);
 
     // Phase 4: Hash each codeword row into a leaf digest (padding short matrices with zero rows).
     let num_leaves = codeword_height.next_power_of_two();
@@ -525,6 +600,76 @@ mod tests {
         for (i, &leaf) in row_hashes.iter().enumerate() {
             let proof = tree.query_merkle_proof(i).unwrap();
             assert!(verify_path(&hasher, leaf, i, &proof, root));
+        }
+    }
+
+    /// The codeword filled a batch of columns at a time is the reference encoding's, for a
+    /// matrix of more columns than one batch and of fewer, and encoding the matrix again gives
+    /// the codeword a tree was built over.
+    #[test]
+    fn the_codeword_is_the_reference_encodings_and_encodes_the_same_again() {
+        use pico_mle_core::prover::stacked_pcs::rs_code_matrix;
+
+        let hasher = kb_hasher();
+        let (l_skip, log_blowup) = (2usize, 1usize);
+        let height = 1usize << 6;
+        for width in [
+            1,
+            5,
+            ENCODE_COLUMN_BATCH,
+            ENCODE_COLUMN_BATCH + 7,
+            2 * ENCODE_COLUMN_BATCH,
+        ] {
+            let values: Vec<KoalaBear> = (0..(width * height) as u32)
+                .map(|v| kb(v * 31 + 17))
+                .collect();
+            let eval_matrix = ColMajorMatrix::new(values, width);
+            let reference = rs_code_matrix(l_skip, log_blowup, &eval_matrix).unwrap();
+            let codeword = rs_encode_cpu(l_skip, log_blowup, &eval_matrix);
+            assert_eq!(codeword.width, width);
+            assert_eq!(codeword.values.len(), reference.values.len());
+            let codeword_height = height << log_blowup;
+            for row in 0..codeword_height {
+                for col in 0..width {
+                    assert_eq!(
+                        codeword.values[row * width + col],
+                        reference.values[col * codeword_height + row],
+                        "width {width}, row {row}, column {col}"
+                    );
+                }
+            }
+            let mut tree = rs_encode_and_merkle_cpu(&hasher, l_skip, log_blowup, &eval_matrix, 2);
+            assert_eq!(tree.backing_matrix().values, codeword.values);
+            let opened = tree.get_opened_rows(3).unwrap();
+            tree.drop_codeword();
+            assert!(tree.codeword().is_none());
+            assert_eq!(tree.get_opened_rows_from(&codeword, 3).unwrap(), opened);
+        }
+    }
+
+    /// The rows a tree opens hash to its digest for their query, one row to a query and
+    /// several; the rows of another query, or rows with one cell changed, do not.
+    #[test]
+    fn opened_rows_are_held_to_the_trees_digests() {
+        let hasher = kb_hasher();
+        let (l_skip, log_blowup) = (2usize, 1usize);
+        let (width, height) = (5usize, 1usize << 5);
+        let values: Vec<KoalaBear> = (0..(width * height) as u32)
+            .map(|v| kb(v * 13 + 5))
+            .collect();
+        let eval_matrix = ColMajorMatrix::new(values, width);
+        for rows_per_query in [1usize, 4] {
+            let tree =
+                rs_encode_and_merkle_cpu(&hasher, l_skip, log_blowup, &eval_matrix, rows_per_query);
+            let stride = tree.query_stride();
+            for index in 0..stride {
+                let mut rows = tree.get_opened_rows(index).unwrap();
+                assert_eq!(rows.len(), rows_per_query);
+                assert!(tree.opened_rows_match(&hasher, &rows, index));
+                assert!(!tree.opened_rows_match(&hasher, &rows, (index + 1) % stride));
+                rows[rows_per_query - 1][width - 1] += KoalaBear::ONE;
+                assert!(!tree.opened_rows_match(&hasher, &rows, index));
+            }
         }
     }
 

@@ -26,7 +26,7 @@ use pico_mle_core::{
 };
 use tracing::instrument;
 
-use crate::merkle::{build_digest_layers, hash_rows_with_padding, CpuMerkleTree};
+use crate::merkle::{build_digest_layers, hash_rows_with_padding, rs_encode_cpu, CpuMerkleTree};
 
 /// Optimized WHIR opening prover for the CPU backend.
 ///
@@ -224,6 +224,21 @@ where
             codeword_opened_values.push(vec![]);
             codeword_merkle_proofs.push(vec![]);
         }
+        // The first round opens rows of the committed matrices' codewords. A tree that was held
+        // without its codeword (`CpuMerkleTree::drop_codeword`) has it encoded again here, from
+        // the same matrix, and freed once the round's queries are answered.
+        let reencoded: Vec<Option<p3_matrix::dense::RowMajorMatrix<SC::F>>> = if whir_round == 0 {
+            committed_mats
+                .iter()
+                .map(|(mat, tree)| {
+                    tree.codeword()
+                        .is_none()
+                        .then(|| rs_encode_cpu(l_skip, log_blowup, mat))
+                })
+                .collect()
+        } else {
+            vec![]
+        };
         for (query_idx, index) in query_indices.into_iter().enumerate() {
             let z_i = omega.exp_u64(index as u64);
             zs.push(z_i);
@@ -234,8 +249,16 @@ where
                 for com_idx in 0..committed_mats.len() {
                     debug_assert_eq!(initial_round_merkle_proofs[com_idx].len(), query_idx);
                     let tree = &committed_mats[com_idx].1;
-                    assert_eq!(tree.backing_matrix().height(), 1 << log_rs_domain_size);
-                    let opened_rows = tree.get_opened_rows(index)?;
+                    let again = reencoded[com_idx].as_ref();
+                    let codeword = again.unwrap_or_else(|| tree.backing_matrix());
+                    assert_eq!(codeword.height(), 1 << log_rs_domain_size);
+                    let opened_rows = tree.get_opened_rows_from(codeword, index)?;
+                    // Rows of a codeword encoded again are held to the tree they are opened
+                    // against, as the verifier will hold them.
+                    assert!(
+                        again.is_none() || tree.opened_rows_match(hasher, &opened_rows, index),
+                        "the codeword encoded for the opening is not the committed one"
+                    );
                     initial_round_opened_rows[com_idx].push(opened_rows);
                     debug_assert_eq!(tree.proof_depth(), depth);
                     let proof = tree.query_merkle_proof(index)?;
@@ -257,6 +280,7 @@ where
                 codeword_merkle_proofs[whir_round - 1].push(proof);
             }
         }
+        drop(reencoded);
         rs_tree = g_tree;
 
         let gamma: SC::EF = transcript.sample_ext();

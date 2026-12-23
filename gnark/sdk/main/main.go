@@ -4,12 +4,16 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 
+	"github.com/brevis-network/pico/gnark/plonkwrap"
 	"github.com/brevis-network/pico/gnark/sdk"
+	"github.com/brevis-network/pico/gnark/srs"
+	"github.com/brevis-network/pico/gnark/utils"
 )
 
 var (
-	cmd             = flag.String("cmd", "prove", "cmd to choose: prove(default)/setup/solve/verify/setupAndProve/exportSolidity")
+	cmd             = flag.String("cmd", "prove", "cmd to choose: prove(default)/setup/solve/verify/setupAndProve/exportSolidity; srsIgnition/srsUnsafeTest to make a PLONK SRS directory; capabilities to print what this build's PLONK prover does")
 	pkPath          = flag.String("pk", "./data/vm_pk", "path of proving key")
 	ccsPath         = flag.String("ccs", "./data/vm_ccs", "path of ccs")
 	vkPath          = flag.String("vk", "./data/vm_vk", "path of verifying key")
@@ -20,6 +24,10 @@ var (
 	solidifyPath    = flag.String("sol", "./data/Groth16Verifier.sol", "path of solidify file")
 	manifestPath    = flag.String("manifest", "./data/manifest.json", "path of the setup manifest: setup writes it, prove checks -constraints against it")
 	inputsPath      = flag.String("inputs", "", "verify: path of the inputs.json naming the program vkey and the public values; the public inputs are computed from it")
+	system          = flag.String("system", "groth16", "proof system for setup/prove/verify/setupAndProve: groth16 (default) or plonk")
+	srsDir          = flag.String("srs", "", "plonk setup, srsIgnition and srsUnsafeTest: the SRS directory")
+	srsLog2         = flag.Int("srs-log2", srs.IgnitionDomainLog2, "srsUnsafeTest: log2 of the domain the test SRS is for")
+	allowTestSRS    = flag.Bool("allow-test-srs", false, "plonk verify: accept a verifying key made from the unsafe test SRS. Tests only: anyone can forge proofs for such a key")
 )
 
 // The `-groth16` switch is deliberately absent. It selected koalabear.go's `api.ToBinary`
@@ -83,14 +91,42 @@ func main() {
 		return
 	}
 
-	switch *field {
-	case "kb":
-		if err = sdk.KoalaBearCmd(*cmd); err != nil {
-			fmt.Printf("failed to koalabear: %v\n", err)
-			os.Exit(1)
+	// The PLONK settings travel as the other paths do.
+	settings := map[string]string{"SRS_DIR": *srsDir, "SRS_LOG2": strconv.Itoa(*srsLog2), "ALLOW_TEST_SRS": ""}
+	if *allowTestSRS {
+		settings["ALLOW_TEST_SRS"] = "1"
+	}
+	for name, value := range settings {
+		if err = os.Setenv(name, value); err != nil {
+			fmt.Printf("failed to set %s env var: %v\n", name, err)
+			return
 		}
-	default:
+	}
+
+	if *field != "kb" {
 		fmt.Printf("field %s not supported\n", *field)
+		os.Exit(1)
+	}
+	// A PLONK flag is never silently ignored: see utils.CheckFlags.
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	err = utils.CheckFlags(*system, *cmd, given)
+	switch {
+	case err != nil:
+	case *cmd == "capabilities":
+		// One per line, for a caller that checks the backend before it proves.
+		for _, capability := range plonkwrap.Capabilities() {
+			fmt.Println("capability: " + capability)
+		}
+	case *cmd == "srsIgnition" || *cmd == "srsUnsafeTest":
+		err = sdk.SRSCmd(*cmd)
+	case *system == utils.SystemGroth16:
+		err = sdk.KoalaBearCmd(*cmd)
+	default:
+		err = sdk.PlonkCmd(*cmd)
+	}
+	if err != nil {
+		fmt.Printf("failed to koalabear: %v\n", err)
 		os.Exit(1)
 	}
 

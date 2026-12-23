@@ -338,6 +338,10 @@ executed; `--exit-code-file <file>` writes the exit code in decimal (0 for a suc
 
 ### What a proof says about termination
 
+On the last real row of a CPU chunk, `next_pc == 0` if and only if the instruction
+executes `HALT`. A chunk that continues must publish a nonzero next PC. Chunks without
+CPU rows pass the PC through unchanged in recursion.
+
 The circuit takes the exit code from `HALT`: the Ecall chip reduces the operand into the field
 and binds it to the public `exit_code`. It first proves the operand canonical: a 32-bit value
 below the KoalaBear modulus `p`. So an operand `v >= p` cannot pass for the exit code `v mod p`,

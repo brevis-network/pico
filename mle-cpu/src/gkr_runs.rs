@@ -286,10 +286,16 @@ fn round_poly_evals<EF: Field>(pq: &Runs<[EF; 4]>, eq: &[EF], lambda: EF) -> [EF
 /// `pico_mle_core`'s `fractional_sumcheck` on leaves stored as runs: the same protocol, the same
 /// transcript, the same proof and evaluation point. `leaves` holds a power of two of fractions,
 /// two at least, or none.
+///
+/// The leaves are taken, not borrowed: the tree is proved from its root down, a layer a round,
+/// and a layer is freed once its round has read it. The layers double on the way down, so the
+/// two that matter are the last two. The layer above the leaves is gone before the leaves are
+/// paired; the leaves are held until their own round, and are gone before its `eq` table is
+/// built.
 #[instrument(level = "info", skip_all)]
 pub fn fractional_sumcheck_over_runs<SC: StarkProtocolConfig, TS: FiatShamirTranscript<SC>>(
     transcript: &mut TS,
-    leaves: &Runs<Frac<SC::EF>>,
+    leaves: Runs<Frac<SC::EF>>,
     assert_zero: bool,
 ) -> Result<(FracSumcheckProof<SC>, Vec<SC::EF>), LogupZerocheckError> {
     if leaves.is_empty() {
@@ -309,20 +315,21 @@ pub fn fractional_sumcheck_over_runs<SC: StarkProtocolConfig, TS: FiatShamirTran
     // `above[i]` has `2^(total_rounds - 1 - i)` nodes.
     let mut above: Vec<Runs<Frac<SC::EF>>> = Vec::with_capacity(total_rounds);
     for _ in 0..total_rounds {
-        let children = above.last().unwrap_or(leaves);
+        let children = above.last().unwrap_or(&leaves);
         let parents = children.map_pairs(|left, right| left + right);
         above.push(parents);
     }
-    // The layer of `2^log_nodes` nodes.
-    let layer = |log_nodes: usize| {
-        if log_nodes == total_rounds {
-            leaves
-        } else {
-            &above[total_rounds - 1 - log_nodes]
-        }
+    // The layers from the root down, the leaves last: each call hands over the next one, of
+    // twice the nodes, and its caller drops it when it has read it.
+    let mut leaves = Some(leaves);
+    let mut next_layer = || {
+        above
+            .pop()
+            .or_else(|| leaves.take())
+            .expect("a layer for the root, and one for every round")
     };
 
-    let frac_sum = layer(0).only();
+    let frac_sum = next_layer().only();
     if assert_zero {
         if frac_sum.p != SC::EF::ZERO {
             return Err(LogupZerocheckError::NonZeroRootSum);
@@ -348,15 +355,16 @@ pub fn fractional_sumcheck_over_runs<SC: StarkProtocolConfig, TS: FiatShamirTran
 
     let halves = |left: Frac<SC::EF>, right: Frac<SC::EF>| [left.p, left.q, right.p, right.q];
     // The layer of two nodes is checked by the verifier directly.
-    claim(transcript, layer(1).map_pairs(halves).only());
+    claim(transcript, next_layer().map_pairs(halves).only());
     let mut xi = vec![transcript.sample_ext()];
 
     // Sumcheck polynomials of the layers of four nodes and more, a layer's rounds in order.
     let mut sumcheck_polys = Vec::with_capacity(total_rounds);
     for round in 1..total_rounds {
         let lambda = transcript.sample_ext();
-        // Entry `y` holds nodes `2y` and `2y + 1` of the layer of `2^(round + 1)` nodes.
-        let mut pq = layer(round + 1).map_pairs(halves);
+        // Entry `y` holds nodes `2y` and `2y + 1` of the layer of `2^(round + 1)` nodes, which
+        // is freed here, before the round's `eq` table is built.
+        let mut pq = next_layer().map_pairs(halves);
         let mut eq = evals_eq_hypercube_par(&xi);
         let mut round_polys = Vec::with_capacity(round);
         let mut rho = Vec::with_capacity(round);
@@ -446,7 +454,8 @@ mod tests {
     fn assert_same_as_dense(leaves: &Runs<Frac<EF>>, assert_zero: bool) {
         let fresh = || DuplexSponge::from(default_koalabear_poseidon2_16());
         let (mut over_runs, mut dense) = (fresh(), fresh());
-        let ours = fractional_sumcheck_over_runs::<SC, _>(&mut over_runs, leaves, assert_zero);
+        let ours =
+            fractional_sumcheck_over_runs::<SC, _>(&mut over_runs, leaves.clone(), assert_zero);
         let theirs = fractional_sumcheck::<SC, _>(&mut dense, &leaves.to_vec(), assert_zero);
         let ((ours, our_xi), (theirs, their_xi)) = match (ours, theirs) {
             (Ok(ours), Ok(theirs)) => (ours, theirs),
@@ -615,7 +624,7 @@ mod tests {
         unbalanced.push_repeated(one, 4);
         let mut transcript = DuplexSponge::from(default_koalabear_poseidon2_16());
         assert!(matches!(
-            fractional_sumcheck_over_runs::<SC, _>(&mut transcript, &unbalanced, true),
+            fractional_sumcheck_over_runs::<SC, _>(&mut transcript, unbalanced.clone(), true),
             Err(LogupZerocheckError::NonZeroRootSum)
         ));
         assert_same_as_dense(&unbalanced, true);
