@@ -185,12 +185,14 @@ where
     let r_pow_n = r.exp_power_of_2(l_skip);
     let scaling_factor = (r_pow_n - EF::ONE) * EF::from_usize(skip_sz).inverse();
 
-    // Output is row-major: values[x * width + col] for each (x, col)
-    let values: Vec<EF> = (0..new_height)
-        .into_par_iter()
-        .flat_map(|x| {
+    // Output is row-major: values[x * width + col] for each (x, col). Each x-point's row is
+    // written in place.
+    let mut values = EF::zero_vec(new_height * width);
+    values
+        .par_chunks_exact_mut(width.max(1))
+        .enumerate()
+        .for_each(|(x, result)| {
             // For this x-point, compute weighted sum of 2^l_skip rows
-            let mut result = vec![EF::ZERO; width];
             for (z, &w) in col_scale.iter().enumerate() {
                 let row_idx = ((x << l_skip) + z + offset) % height;
                 let row_start = row_idx * width;
@@ -200,12 +202,10 @@ where
                 }
             }
             // Apply scaling factor
-            for v in &mut result {
+            for v in result {
                 *v *= scaling_factor;
             }
-            result
-        })
-        .collect();
+        });
 
     RowMajorMatrix::new(values, width)
 }
@@ -449,20 +449,67 @@ where
 // GKR input: a trace's leaves, its padding rows once
 // ============================================================================
 
+/// Rows of GKR leaves, `per_row` to a row, end to end in one vector.
+struct LeafRows<F, EF> {
+    rows: usize,
+    per_row: usize,
+    leaves: Vec<(F, EF)>,
+}
+
+impl<F: Field, EF: Field> LeafRows<F, EF> {
+    /// The leaves of `rows`, in order, `at` giving a row's `per_row` leaves. The vector is
+    /// allocated once and each row's leaves are written into their place.
+    fn of(
+        rows: Range<usize>,
+        per_row: usize,
+        at: impl Fn(usize) -> Vec<(F, EF)> + Sync + Send,
+    ) -> Self {
+        let (first, count) = (rows.start, rows.len());
+        let mut leaves: Vec<(F, EF)> = (0..count * per_row)
+            .into_par_iter()
+            .map(|_| (F::ZERO, EF::ZERO))
+            .collect();
+        if per_row != 0 {
+            leaves
+                .par_chunks_exact_mut(per_row)
+                .enumerate()
+                .for_each(|(i, row)| {
+                    let row_leaves = at(first + i);
+                    assert_eq!(
+                        row_leaves.len(),
+                        per_row,
+                        "a leaf for every interaction of a row"
+                    );
+                    row.copy_from_slice(&row_leaves);
+                });
+        }
+        Self {
+            rows: count,
+            per_row,
+            leaves,
+        }
+    }
+
+    /// The rows, in order: none for a trace without interactions, which no slot reads.
+    fn rows(&self) -> impl IndexedParallelIterator<Item = &[(F, EF)]> {
+        self.leaves.par_chunks_exact(self.per_row.max(1))
+    }
+}
+
 /// A trace's GKR leaves by row, one `(numerator, denominator)` per interaction for a row.
 struct TraceLeaves<F, EF> {
     /// The rows before the padding, in order.
-    before: Vec<Vec<(F, EF)>>,
+    before: LeafRows<F, EF>,
     /// What every padding row evaluates to, and how many padding rows there are.
     padding: Option<(Vec<(F, EF)>, usize)>,
     /// The rows after the padding, in order.
-    after: Vec<Vec<(F, EF)>>,
+    after: LeafRows<F, EF>,
 }
 
 impl<F, EF> TraceLeaves<F, EF> {
     fn height(&self) -> usize {
         let padding_len = self.padding.as_ref().map_or(0, |(_, len)| *len);
-        self.before.len() + padding_len + self.after.len()
+        self.before.rows + padding_len + self.after.rows
     }
 }
 
@@ -532,11 +579,11 @@ fn stacked_leaves<F: Field, EF: ExtensionField<F>>(
         leaves.push_repeated(empty_leaf, s.row_idx - leaves.len());
         let copies = s.len(0) / height;
         let norm_factor = F::from_usize(copies).inverse();
-        let leaf = |row: &Vec<(F, EF)>| {
+        let leaf = |row: &[(F, EF)]| {
             let (numer, denom) = row[interaction_idx];
             Frac::new((numer * norm_factor).into(), denom + alpha)
         };
-        let slot_leaves = |rows: &[Vec<(F, EF)>]| -> Vec<_> { rows.par_iter().map(leaf).collect() };
+        let slot_leaves = |rows: &LeafRows<F, EF>| -> Vec<_> { rows.rows().map(leaf).collect() };
         for _ in 0..copies {
             leaves.push_stored(slot_leaves(&trace.before));
             if let Some((row, count)) = &trace.padding {
@@ -1344,11 +1391,12 @@ where
                 } else {
                     (0..padding_range.start, padding_range.end..height)
                 };
+                let per_row = helper.interactions.len();
                 TraceLeaves {
-                    before: before.into_par_iter().map(interactions_at).collect(),
+                    before: LeafRows::of(before, per_row, interactions_at),
                     padding: (!padding_range.is_empty())
                         .then(|| (interactions_at(padding_range.start), padding_range.len())),
-                    after: after.into_par_iter().map(interactions_at).collect(),
+                    after: LeafRows::of(after, per_row, interactions_at),
                 }
             })
             .collect();
@@ -1360,9 +1408,9 @@ where
         )
     };
 
+    // The leaves go with the call: it frees them as soon as their layer's round has read them.
     let (frac_sum_proof, mut xi) =
-        fractional_sumcheck_over_runs::<SC, _>(transcript, &gkr_input, !challenges.external)?;
-    drop(gkr_input);
+        fractional_sumcheck_over_runs::<SC, _>(transcript, gkr_input, !challenges.external)?;
 
     let n_global = max(n_max, n_logup);
     debug!(%n_global);
@@ -1601,7 +1649,7 @@ mod tests {
     };
     use rand::{rngs::StdRng, RngExt, SeedableRng};
 
-    use super::{padding_rows, stacked_leaves, RowMajorEvalHelper, TraceLeaves};
+    use super::{padding_rows, stacked_leaves, LeafRows, RowMajorEvalHelper, TraceLeaves};
 
     /// A matrix of `width` columns whose row `i` holds `rows[i]` in every column.
     fn matrix(rows: &[u32], width: usize) -> RowMajorMatrix<F> {
@@ -1743,17 +1791,20 @@ mod tests {
         for at in padding.clone().skip(1) {
             rows[at] = rows[padding.start].clone();
         }
+        let leaf_rows = |range: std::ops::Range<usize>| {
+            LeafRows::of(range, interactions, |at| rows[at].clone())
+        };
         let leaves = if padding.is_empty() {
             TraceLeaves {
-                before: rows.clone(),
+                before: leaf_rows(0..height),
                 padding: None,
-                after: vec![],
+                after: leaf_rows(height..height),
             }
         } else {
             TraceLeaves {
-                before: rows[..padding.start].to_vec(),
+                before: leaf_rows(0..padding.start),
                 padding: Some((rows[padding.start].clone(), padding.len())),
-                after: rows[padding.end..].to_vec(),
+                after: leaf_rows(padding.end..height),
             }
         };
         (rows, leaves)

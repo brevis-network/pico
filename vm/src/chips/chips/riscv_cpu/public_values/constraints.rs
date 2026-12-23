@@ -5,7 +5,7 @@ use crate::{
     machine::builder::{ChipBuilder, ChipWordBuilder},
 };
 use p3_air::AirBuilder;
-use p3_field::Field;
+use p3_field::{Field, PrimeCharacteristicRing};
 
 impl<F: Field> CpuChip<F> {
     /// Constraints related to the public values.
@@ -48,6 +48,63 @@ impl<F: Field> CpuChip<F> {
             builder
                 .when(local.is_last)
                 .assert_zero(public_values.next_pc[2].clone());
+
+            // Two u16 limbs sum to less than the field modulus, so only a zero PC
+            // has zero sum. A continuing chunk must supply its inverse.
+            let pc_sum = local.next_pc[0] + local.next_pc[1];
+            let inv = public_values.next_pc_sum_inv().clone();
+            builder
+                .when(local.is_last)
+                .assert_eq(pc_sum * inv.clone(), CB::Expr::ONE - local.is_halt);
+            builder.when(local.is_halt).assert_zero(inv);
+        }
+    }
+}
+
+#[test]
+fn terminal_pc_requires_halt() {
+    use crate::machine::debug_folder::DebugConstraintFolder;
+    use p3_air::RowWindow;
+    use p3_field::extension::QuinticTrinomialExtensionField;
+    use p3_koala_bear::KoalaBear as F;
+
+    let chip = CpuChip::<F>::default();
+    for padded in [false, true] {
+        let next = CpuCols {
+            is_real: F::from_bool(!padded),
+            ..Default::default()
+        };
+        for pc in [[0, 0], [4, 0], [0, 1]] {
+            let pv = PublicValues::<u32, u32> {
+                next_pc: [pc[0], pc[1], 0],
+                ..Default::default()
+            };
+            let pv = PublicValues::<Word<F>, F>::from(pv);
+            for halt in [false, true] {
+                let local = CpuCols {
+                    is_real: F::ONE,
+                    is_last: F::ONE,
+                    is_halt: F::from_bool(halt),
+                    next_pc: Pc(pc.map(F::from_u32)),
+                    ..Default::default()
+                };
+                let mut folder = DebugConstraintFolder::<F, QuinticTrinomialExtensionField<F>> {
+                    preprocessed: RowWindow::from_two_rows(&[F::ZERO], &[F::ZERO]),
+                    main: RowWindow::from_two_rows(&[F::ZERO], &[F::ZERO]),
+                    is_first_row: F::ZERO,
+                    is_last_row: F::from_bool(!padded),
+                    is_transition: F::from_bool(padded),
+                    public_values: &[],
+                    failures: vec![],
+                    scopes: vec![],
+                    constraint_count: 0,
+                };
+                chip.eval_row_chain(&mut folder, &local, &next);
+                chip.eval_halt_unimpl(&mut folder, &local);
+                chip.eval_public_values(&mut folder, &local, &pv);
+                let valid = halt == (pc == [0, 0]);
+                assert_eq!(folder.failures.is_empty(), valid, "{pc:?} {halt} {padded}");
+            }
         }
     }
 }

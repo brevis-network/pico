@@ -105,3 +105,50 @@ func TestTheManifestRecordsTheRootTheSetupPinned(t *testing.T) {
 		t.Fatalf("a manifest without vk_root: %+v, %v", read, err)
 	}
 }
+
+// A key set is for one proof system. A manifest that names none, as every manifest written before
+// PLONK was added, is a Groth16 one, and a Groth16 manifest is still written without the PLONK
+// fields.
+func TestTheManifestBindsTheKeysToOneProofSystem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	groth16 := Manifest{CircuitSha256: "00", NbConstraints: 1, NbPublicInputs: 2, Gnark: "v", Files: map[string]string{}}
+	if err := WriteManifest(path, &groth16); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"proof_system", "srs", "test_only"} {
+		if strings.Contains(string(data), field) {
+			t.Fatalf("a Groth16 manifest names %s:\n%s", field, data)
+		}
+	}
+	read, err := ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.System() != SystemGroth16 || read.CheckSystem(SystemGroth16) != nil {
+		t.Fatalf("a manifest that names no proof system is not a Groth16 one: %q", read.System())
+	}
+	if err := read.CheckSystem(SystemPlonk); err == nil || !strings.Contains(err.Error(), "set up for groth16") {
+		t.Fatalf("Groth16 keys are taken for PLONK: %v", err)
+	}
+
+	plonk := groth16
+	plonk.ProofSystem = SystemPlonk
+	plonk.SRS = &SRSIdentity{Kind: "unsafe-test", DomainLog2: 4}
+	plonk.TestOnly = true
+	if err := WriteManifest(path, &plonk); err != nil {
+		t.Fatal(err)
+	}
+	if read, err = ReadManifest(path); err != nil {
+		t.Fatal(err)
+	}
+	if read.System() != SystemPlonk || !read.TestOnly || read.SRS == nil || read.SRS.Kind != "unsafe-test" || read.SRS.DomainLog2 != 4 {
+		t.Fatalf("read back %+v", read)
+	}
+	if err := read.CheckSystem(SystemGroth16); err == nil || !strings.Contains(err.Error(), "set up for plonk") {
+		t.Fatalf("PLONK keys are taken for Groth16: %v", err)
+	}
+}

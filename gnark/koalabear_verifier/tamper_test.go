@@ -1,9 +1,9 @@
 package koalabear_verifier
 
-// Two checks on whatever wrap circuit and witness sit beside the test as constraints.json and
+// Three checks on whatever wrap circuit and witness sit beside the test as constraints.json and
 // groth16_witness.json, as the Wrap proof CI job puts them: every witness value the circuit reads
-// is bound, and the circuit fits the Groth16 domain its keys are sized for. Both skip when the
-// files are not there.
+// is bound, the circuit fits the Groth16 domain its keys are sized for, and it fits the PLONK
+// domain an SRS is pinned for. All skip when the files are not there.
 
 import (
 	"encoding/json"
@@ -14,10 +14,13 @@ import (
 	"testing"
 
 	"github.com/brevis-network/pico/gnark/koalabear"
+	"github.com/brevis-network/pico/gnark/srs"
 	"github.com/brevis-network/pico/gnark/utils"
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
+	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/consensys/gnark/test"
 )
 
@@ -151,5 +154,24 @@ func TestCircuitFitsGroth16Domain(t *testing.T) {
 	t.Logf("%d constraints: %d (%.1f%%) under 2^23", n, maxConstraints-n, 100*float64(maxConstraints-n)/maxConstraints)
 	if n > maxConstraints {
 		t.Fatalf("%d constraints is past 2^23: the Groth16 domain doubles to 2^24, and the proving key with it", n)
+	}
+}
+
+// The circuit fits the PLONK domain: as sparse constraints, with its public inputs, at most the
+// 2^25 points the Ignition SRS is pinned for (srs.IgnitionDomainLog2). Past that, every PLONK
+// setup from that SRS is refused, so the margin is reported here and its loss fails here first.
+func TestCircuitFitsPlonkDomain(t *testing.T) {
+	witness := readWrapWitness(t)
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, NewCircuit(witness))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pinned = 1 << srs.IgnitionDomainLog2
+	n := ccs.GetNbConstraints() + ccs.GetNbPublicVariables()
+	_, domain := plonk.SRSSize(ccs)
+	t.Logf("%d constraints and public inputs: %d (%.1f%%) under 2^%d", n, pinned-n, 100*float64(pinned-n)/pinned, srs.IgnitionDomainLog2)
+	if domain > pinned {
+		t.Fatalf("%d constraints and public inputs need a domain of %d points, past the 2^%d an SRS is pinned for: "+
+			"PLONK needs an SRS for the larger domain, and about twice the time and memory", n, domain, srs.IgnitionDomainLog2)
 	}
 }
