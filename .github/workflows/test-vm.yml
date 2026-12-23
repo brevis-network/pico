@@ -133,13 +133,14 @@ jobs:
           set -o pipefail
           cargo test --release -p pico-vm --lib -- emulator::riscv::emulator::tests:: | tee emulator-tests.log
           grep -qE "test result: ok\. [1-9][0-9]* passed" emulator-tests.log
-      - name: Memory guards, misaligned accesses and code-range checks
+      - name: HALT, memory guards, misaligned accesses and code-range checks
         run: |
           # Where an access may land, the misaligned-access chip, the finalize row's bounds and every
           # precompile's code-range columns, and the history arena that holds the misaligned steps.
           # The greps fail a filter a rename left matching nothing.
           set -o pipefail
           filters=(emulator::riscv::emulator::guard:: emulator::riscv::history_arena::
+            chips::chips::riscv_cpu::public_values::constraints::terminal_pc_requires_halt
             chips::chips::riscv_memory::unaligned:: chips::chips::riscv_memory::initialize_finalize::guard_tests
             chips::precompiles::code_range_tests)
           cargo test --release -p pico-vm --lib -- "${filters[@]}" | tee guard-tests.log
@@ -323,7 +324,7 @@ jobs:
           # The utils tests read a proof file back and verify it, which is what `-cmd verify` and a
           # verifier contract do with the file `-cmd prove` writes.
           (cd gnark && CGO_LDFLAGS="-L$GITHUB_WORKSPACE/target/release -Wl,-rpath,$GITHUB_WORKSPACE/target/release" \
-            go test ./poseidon2/... ./utils/...)
+            go test ./poseidon2/... ./utils/... ./srs/... ./plonkwrap/... ./sdk/...)
       - name: tcmalloc threads start through the pthread_create wrapper
         run: |
           set -eux
@@ -333,7 +334,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgoogle-perftools-dev
           cargo test --release -p pico-vm --features tcmalloc --test tcmalloc_wrap
 
-  # Builds only pico-mle-core, so it shares no target with the VM lanes.
   soundness:
     name: CPU · Soundness
     runs-on: ubuntu-latest
@@ -351,6 +351,8 @@ jobs:
           # follow it; `differential_ground_truth_table` is ignored here, its values assume the
           # closed-form bound.
           cargo test --release -p pico-mle-core --features test-utils,soundness-bchks25-optimized
+      - name: CPU prover backend
+        run: cargo test --release -p pico-mle-cpu
 
   # Its proofs cost minutes each, so it runs as its own job beside the VM lanes, on their cache.
   carrier:
