@@ -215,7 +215,6 @@ pub const KNOBS: &[&str] = &[
     "CPU_CHUNKS_PER_TASK_UNIT",
     "DEFERRED_INDEX",
     "DYNAMIC_CHUNK_START",
-    "FRI_RISCV_ONLY",
     "GAS_THRESHOLD",
     "GLOBAL_SCHEDULER_PORT",
     "MACHINE_ROLE",
@@ -494,8 +493,8 @@ mod tests {
     }
 
     /// Names the scan finds that are not knobs: where the ledger and the height witness go, who
-    /// held the lock or ran the process, and a default value that sits on a reader's line
-    /// (`UNKNOWN`).
+    /// held the lock or ran the process, how many cases a test draws, and a default value that
+    /// sits on a reader's line (`UNKNOWN`).
     const NOT_KNOBS: &[&str] = &[
         "MLE_LEDGER",
         "MLE_HEIGHTS",
@@ -504,6 +503,7 @@ mod tests {
         "HOSTNAME",
         "RUN_ID",
         "WORKER_LABEL",
+        "FIELD_LIMBS_CASES",
         "UNKNOWN",
     ];
 

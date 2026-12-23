@@ -14,7 +14,8 @@ use crate::{
             curves::{AffinePoint, CurveType, EllipticCurve},
             field::{
                 field_lt::FieldLtCols,
-                field_op::{FieldOpCols, FieldOperation},
+                field_op::{FieldOpCols, LimbExpr},
+                utils::inverse_mod_prime,
             },
             syscall_addr::SyscallAddrGadget,
             utils::{
@@ -114,16 +115,12 @@ pub struct WeierstrassAddAssignCols<T, P: FieldParameters + NumWords> {
     pub q_addrs: Array<AddrAddGadget<T>, P::WordsCurvePoint>,
     pub p_access: Array<MemoryWriteColsU8<T>, P::WordsCurvePoint>,
     pub q_access: Array<MemoryReadColsU8<T>, P::WordsCurvePoint>,
-    pub(crate) slope_denominator: FieldOpCols<T, P>,
+    /// The inverse of `q.x - p.x`, which shows it is not zero. Each of these four holds one
+    /// equation, [`WeierstrassAddAssignChip::populate_field_ops`] lists them.
     pub(crate) inverse_check: FieldOpCols<T, P>,
-    pub(crate) slope_numerator: FieldOpCols<T, P>,
     pub(crate) slope: FieldOpCols<T, P>,
-    pub(crate) slope_squared: FieldOpCols<T, P>,
-    pub(crate) p_x_plus_q_x: FieldOpCols<T, P>,
     pub(crate) x3_ins: FieldOpCols<T, P>,
-    pub(crate) p_x_minus_x: FieldOpCols<T, P>,
     pub(crate) y3_ins: FieldOpCols<T, P>,
-    pub(crate) slope_times_p_x_minus_x: FieldOpCols<T, P>,
     pub x3_range: FieldLtCols<T, P>,
     pub y3_range: FieldLtCols<T, P>,
 
@@ -144,8 +141,17 @@ impl<F: PrimeField32, E: EllipticCurve> WeierstrassAddAssignChip<F, E> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn populate_field_ops(
+    /// Populates the four equations, with `λ` the slope and `p` the modulus:
+    ///
+    /// - `inverse * (q.x - p.x) = 1`, so `q.x ≠ p.x` and the slope is unique,
+    /// - `λ * (q.x - p.x) = q.y - p.y`,
+    /// - `x3 = λ^2 - p.x - q.x`,
+    /// - `y3 = λ * (p.x - x3) - p.y`,
+    ///
+    /// each modulo `p`, as an integer multiple of `p`. A subtracted product is offset by `p^2`, and
+    /// a subtracted coordinate by `p`, so that with every value below `p` the multiple is not
+    /// negative. [`Air::eval`] constrains the same expressions.
+    pub(crate) fn populate_field_ops(
         blu_events: &mut impl ByteRecordBehavior,
         cols: &mut WeierstrassAddAssignCols<F, E::BaseField>,
         p_x: BigUint,
@@ -161,78 +167,37 @@ impl<F: PrimeField32, E: EllipticCurve> WeierstrassAddAssignChip<F, E> {
         assert!(p_y < modulus, "curve coordinate p.y must be < modulus");
         assert!(q_x < modulus, "curve coordinate q.x must be < modulus");
         assert!(q_y < modulus, "curve coordinate q.y must be < modulus");
+        assert!(p_x != q_x, "weierstrass add needs p.x != q.x");
 
-        // slope = (q.y - p.y) / (q.x - p.x).
-        let slope = {
-            let slope_numerator =
-                cols.slope_numerator
-                    .populate(blu_events, &q_y, &p_y, FieldOperation::Sub);
+        let limbs = LimbExpr::<F>::limbs::<E::BaseField>;
+        let m = LimbExpr::<F>::modulus::<E::BaseField>();
+        let m2 = &m * &m;
+        let one = LimbExpr::<F>::constant(1);
 
-            let slope_denominator =
-                cols.slope_denominator
-                    .populate(blu_events, &q_x, &p_x, FieldOperation::Sub);
+        let inverse = inverse_mod_prime(&((&q_x + &modulus - &p_x) % &modulus), &modulus);
+        let slope = (&q_y + &modulus - &p_y) * &inverse % &modulus;
+        let x3 = (&slope * &slope + 2u32 * &modulus - &p_x - &q_x) % &modulus;
+        let y3 = (&slope * (&p_x + &modulus - &x3) + &modulus - &p_y) % &modulus;
 
-            // inverse_check: verify denominator is non-zero by computing 1 / denom.
-            // For padding rows (all zeros), denominator is 0 — use 0/0=0 (allowed by field_op).
-            let inverse_numerator = if slope_denominator == BigUint::zero() {
-                BigUint::zero()
-            } else {
-                BigUint::one()
-            };
-            cols.inverse_check.populate(
-                blu_events,
-                &inverse_numerator,
-                &slope_denominator,
-                FieldOperation::Div,
-            );
+        let (px, py, qx, qy) = (limbs(&p_x), limbs(&p_y), limbs(&q_x), limbs(&q_y));
+        let (inv, l, x, y) = (limbs(&inverse), limbs(&slope), limbs(&x3), limbs(&y3));
 
-            cols.slope.populate(
-                blu_events,
-                &slope_numerator,
-                &slope_denominator,
-                FieldOperation::Div,
-            )
-        };
+        // inverse * q.x + p^2 - inverse * p.x - 1
+        let lhs = &(&(&(&inv * &qx) + &m2) - &(&inv * &px)) - &one;
+        cols.inverse_check
+            .populate_equation(blu_events, &inverse, &lhs);
+        // λ * q.x + p.y + p^2 - λ * p.x - q.y
+        let lhs = &(&(&(&(&l * &qx) + &py) + &m2) - &(&l * &px)) - &qy;
+        cols.slope.populate_equation(blu_events, &slope, &lhs);
+        // λ * λ + 3p - p.x - q.x - x3
+        let lhs = &(&(&(&(&l * &l) + &(&m * 3)) - &px) - &qx) - &x;
+        cols.x3_ins.populate_equation(blu_events, &x3, &lhs);
+        // λ * p.x + p^2 - λ * x3 - p.y - y3
+        let lhs = &(&(&(&(&l * &px) + &m2) - &(&l * &x)) - &py) - &y;
+        cols.y3_ins.populate_equation(blu_events, &y3, &lhs);
 
-        // x = slope * slope - (p.x + q.x).
-        let x = {
-            let slope_squared =
-                cols.slope_squared
-                    .populate(blu_events, &slope, &slope, FieldOperation::Mul);
-            let p_x_plus_q_x =
-                cols.p_x_plus_q_x
-                    .populate(blu_events, &p_x, &q_x, FieldOperation::Add);
-            let x3 = cols.x3_ins.populate(
-                blu_events,
-                &slope_squared,
-                &p_x_plus_q_x,
-                FieldOperation::Sub,
-            );
-            cols.x3_range
-                .populate(blu_events, &x3, &E::BaseField::modulus());
-            x3
-        };
-
-        // y = slope * (p.x - x_3n) - p.y.
-        {
-            let p_x_minus_x = cols
-                .p_x_minus_x
-                .populate(blu_events, &p_x, &x, FieldOperation::Sub);
-            let slope_times_p_x_minus_x = cols.slope_times_p_x_minus_x.populate(
-                blu_events,
-                &slope,
-                &p_x_minus_x,
-                FieldOperation::Mul,
-            );
-            let y3 = cols.y3_ins.populate(
-                blu_events,
-                &slope_times_p_x_minus_x,
-                &p_y,
-                FieldOperation::Sub,
-            );
-            cols.y3_range
-                .populate(blu_events, &y3, &E::BaseField::modulus());
-        }
+        cols.x3_range.populate(blu_events, &x3, &modulus);
+        cols.y3_range.populate(blu_events, &y3, &modulus);
     }
 }
 
@@ -643,83 +608,31 @@ where
         let q_y: Limbs<CB::Expr, <E::BaseField as NumLimbs>::Limbs> =
             Limbs(Array::try_from_iter(q_y_limbs).expect("failed to convert q_y limbs"));
 
-        // slope = (q.y - p.y) / (q.x - p.x).
-        let slope = {
-            local
-                .slope_numerator
-                .eval(builder, &q_y, &p_y, FieldOperation::Sub, local.is_real);
+        // The equations `populate_field_ops` lists, each as `lhs = carry * p`.
+        let poly =
+            |limbs: Limbs<CB::Expr, <E::BaseField as NumLimbs>::Limbs>| -> Polynomial<CB::Expr> {
+                limbs.into()
+            };
+        let (px, py, qx, qy) = (poly(p_x), poly(p_y), poly(q_x), poly(q_y));
+        let inv: Polynomial<CB::Expr> = local.inverse_check.result.into();
+        let l: Polynomial<CB::Expr> = local.slope.result.into();
+        let x: Polynomial<CB::Expr> = local.x3_ins.result.into();
+        let y: Polynomial<CB::Expr> = local.y3_ins.result.into();
+        let m =
+            Polynomial::from_iter(E::BaseField::modulus_field_iter::<CB::F>().map(CB::Expr::from));
+        let m2 = &m * &m;
+        let one = Polynomial::from_coefficients(&[CB::Expr::ONE]);
 
-            local
-                .slope_denominator
-                .eval(builder, &q_x, &p_x, FieldOperation::Sub, local.is_real);
-
-            // Check (q.x - p.x) is non-zero by computing 1 / (q.x - p.x).
-            let mut coeff_1 = vec![CB::Expr::ZERO; <E::BaseField as NumLimbs>::Limbs::USIZE];
-            coeff_1[0] = CB::Expr::ONE;
-            let one_polynomial = Polynomial::from_coefficients(&coeff_1);
-
-            local.inverse_check.eval(
-                builder,
-                &one_polynomial,
-                &local.slope_denominator.result,
-                FieldOperation::Div,
-                local.is_real,
-            );
-
-            local.slope.eval(
-                builder,
-                &local.slope_numerator.result,
-                &local.slope_denominator.result,
-                FieldOperation::Div,
-                local.is_real,
-            );
-
-            &local.slope.result
-        };
-
-        // x = slope * slope - self.x - other.x.
-        let x = {
-            local
-                .slope_squared
-                .eval(builder, slope, slope, FieldOperation::Mul, local.is_real);
-
-            local
-                .p_x_plus_q_x
-                .eval(builder, &p_x, &q_x, FieldOperation::Add, local.is_real);
-
-            local.x3_ins.eval(
-                builder,
-                &local.slope_squared.result,
-                &local.p_x_plus_q_x.result,
-                FieldOperation::Sub,
-                local.is_real,
-            );
-
-            &local.x3_ins.result
-        };
-
-        // y = slope * (p.x - x_3n) - q.y.
-        {
-            local
-                .p_x_minus_x
-                .eval(builder, &p_x, x, FieldOperation::Sub, local.is_real);
-
-            local.slope_times_p_x_minus_x.eval(
-                builder,
-                slope,
-                &local.p_x_minus_x.result,
-                FieldOperation::Mul,
-                local.is_real,
-            );
-
-            local.y3_ins.eval(
-                builder,
-                &local.slope_times_p_x_minus_x.result,
-                &p_y,
-                FieldOperation::Sub,
-                local.is_real,
-            );
-        }
+        let lhs = &(&(&(&inv * &qx) + &m2) - &(&inv * &px)) - &one;
+        local
+            .inverse_check
+            .eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&(&l * &qx) + &py) + &m2) - &(&l * &px)) - &qy;
+        local.slope.eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&(&l * &l) + &(&m * CB::Expr::from_u32(3))) - &px) - &qx) - &x;
+        local.x3_ins.eval_equation(builder, lhs, local.is_real);
+        let lhs = &(&(&(&(&l * &px) + &m2) - &(&l * &x)) - &py) - &y;
+        local.y3_ins.eval_equation(builder, lhs, local.is_real);
 
         // Range check x3 and y3 against the field modulus.
         let modulus = E::BaseField::to_limbs_field::<CB::Expr, CB::F>(&E::BaseField::modulus());

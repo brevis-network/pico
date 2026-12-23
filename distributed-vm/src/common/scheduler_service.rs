@@ -8,12 +8,12 @@ use crate::{
         global_logup_exchange::{
             exchange, ChainNews, ChunkTableReport, GroupNodeReport, OtherBlock,
         },
-        global_scheduler::{AcquireResult, CombineTask, GlobalScheduler, SchedulerTask},
+        global_scheduler::{AcquireResult, GlobalScheduler, SchedulerTask},
     },
     gateway::handler::proof_tree::IndexedProof,
     scheduler_server::{Scheduler, SchedulerServer},
     AcquireTaskRequest, AcquireTaskResponse, AwaitChunkTablesRequest, AwaitChunkTablesResponse,
-    CheckCompleteResponse, ChunkProofTask, CombineProofTask, CompleteTask, RegisterChunkRequest,
+    CheckCompleteResponse, ChunkProofTask, CompleteTask, RegisterChunkRequest,
     ReportChunkTableRequest, ReportGroupNodeRequest, ReportProofRequest, ReportProofResponse,
     WaitForNextBlockInputResponse, WaitTask,
 };
@@ -37,18 +37,11 @@ fn other_block(refused: OtherBlock) -> Status {
     Status::failed_precondition(refused.to_string())
 }
 
-/// What the scheduler services carry. `GlobalScheduler<P>` has always been payload-generic
-/// (`global_scheduler.rs:82`); only these transport layers were pinned to `MetaProof<SC>`, which is
-/// why MLE's `ProofWithVk` could not be served by them. Named as one trait alias rather than
-/// repeated as a four-line `where` on every item.
+/// The scheduler shares proofs across workers and serializes them for gRPC.
 pub trait SchedulerPayload: Clone + Send + Sync + Serialize + DeserializeOwned + 'static {}
 impl<T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static> SchedulerPayload for T {}
 
-/// Compile-time guard that these services are genuinely payload-generic, rather than `MetaProof`
-/// with extra steps: instantiating them at a payload that is not a `MetaProof` must type-check.
-/// The MLE scheduler server depends on exactly this, so it is asserted in the library — CI lints
-/// `--lib`, while the
-/// test jobs are currently configured to skip.
+/// Type-check the service with a custom proof payload in library builds.
 #[allow(dead_code)]
 fn _assert_scheduler_service_is_payload_generic() {
     #[derive(Clone, Serialize, serde::Deserialize)]
@@ -87,8 +80,6 @@ pub fn store_block_input(block_number: u64, input_data: Vec<u8>) {
 }
 
 /// Global scheduler service for gRPC
-// The bound is on the struct because the field demands it: `GlobalScheduler<P>` is declared
-// `P: Clone + Send + Sync` (`global_scheduler.rs:82`).
 pub struct SchedulerService<P: SchedulerPayload> {
     scheduler: Arc<GlobalScheduler<P>>,
 }
@@ -96,28 +87,6 @@ pub struct SchedulerService<P: SchedulerPayload> {
 impl<P: SchedulerPayload> SchedulerService<P> {
     pub fn new(scheduler: Arc<GlobalScheduler<P>>) -> Self {
         Self { scheduler }
-    }
-
-    /// Serialize a combine task for gRPC transmission
-    #[allow(dead_code)]
-    // retained for upcoming gRPC CombineTask distribution path
-    // allow: tonic RPC contract requires Result<_, Status>; boxing here would
-    // force every caller to unbox before propagating into the handler signature.
-    #[allow(clippy::result_large_err)]
-    fn serialize_combine_task(&self, task: &CombineTask<P>) -> Result<CombineProofTask, Status> {
-        let left_data = bincode::serialize(&*task.left.inner)
-            .map_err(|e| Status::internal(format!("Failed to serialize left proof: {}", e)))?;
-        let right_data = bincode::serialize(&*task.right.inner)
-            .map_err(|e| Status::internal(format!("Failed to serialize right proof: {}", e)))?;
-
-        Ok(CombineProofTask {
-            left_proof_data: left_data,
-            left_start: task.left.start_chunk as u64,
-            left_end: task.left.end_chunk as u64,
-            right_proof_data: right_data,
-            right_start: task.right.start_chunk as u64,
-            right_end: task.right.end_chunk as u64,
-        })
     }
 }
 
@@ -233,9 +202,6 @@ impl<P: SchedulerPayload> Scheduler for SchedulerService<P> {
                 )),
                 proven_chunks,
             },
-            // AcquireResult::WaitForMore => AcquireTaskResponse {
-            //     task: Some(crate::acquire_task_response::Task::WaitTask(WaitTask {})),
-            // },
             AcquireResult::WaitForMore => {
                 panic!("should not happen, Secondary get WaitForMore")
             }

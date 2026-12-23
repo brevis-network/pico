@@ -17,13 +17,10 @@ use pico_vm::chips::gadgets::{
 };
 use typenum::Unsigned;
 
-// libsecp256k1 for the hot secp256k1 add/double precompiles, through `secp256k1_add_words` /
-// `secp256k1_double_words`, which the interpreter shares. Its field + safegcd inversion
-// are ~2-4x faster than k256's constant-time addition-chain inversion (which dominated
-// the snapshot-emulator producer: profiling showed secp256k1 add+double = 33% of producer time,
-// ~93% of which was the modular inversion in `to_affine`). The emulator does not need
-// constant-time crypto. Those two fall back to the generic formula on any input where
-// libsecp256k1 would differ from it, so both emulators write what the chips' traces compute.
+// The hot secp256k1 add/double precompiles go through `secp256k1_add_words` /
+// `secp256k1_double_words`, which the interpreter shares: the generic formula on field elements
+// with a variable-time inverse, falling back to the big-integer path on any input where the two
+// could differ, so both emulators write what the chips' traces compute.
 
 // p256 imports for optimized secp256r1 operations.
 // NOTE: the sec1 `FromEncodedPoint`/`ToEncodedPoint` traits (used by the secp256r1 path below) were
@@ -278,11 +275,10 @@ pub fn weierstrass_decompress<E: EllipticCurve>(
 }
 
 // ============================================================================
-// libsecp256k1-Optimized Secp256k1 Operations
+// Secp256k1 Operations
 // ============================================================================
 
-/// secp256k1 point addition through [`secp256k1_add_words`], libsecp256k1 where it agrees with
-/// the generic formula.
+/// secp256k1 point addition through [`secp256k1_add_words`].
 pub fn secp256k1_add_optimized(core: &mut impl PrecompileMemory, p_ptr: u64, q_ptr: u64) {
     assert!(p_ptr.is_multiple_of(8), "p_ptr is unaligned");
     assert!(q_ptr.is_multiple_of(8), "q_ptr is unaligned");

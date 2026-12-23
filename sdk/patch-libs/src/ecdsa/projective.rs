@@ -145,11 +145,12 @@ impl<C: ECDSACurve> LinearCombination for ProjectivePoint<C> {
         let x = x.to_zkvm_point();
         let y = y.to_zkvm_point();
 
-        let a_bits_le = be_bytes_to_le_bits(k.to_repr().as_ref());
-        let b_bits_le = be_bytes_to_le_bits(l.to_repr().as_ref());
-
-        let pico_point =
-            C::PicoAffinePoint::multi_scalar_multiplication(&a_bits_le, x, &b_bits_le, y);
+        let pico_point = C::PicoAffinePoint::linear_combination(
+            k.to_repr().as_ref(),
+            x,
+            l.to_repr().as_ref(),
+            y,
+        );
 
         Self::from_zkvm_point(pico_point)
     }
@@ -176,6 +177,10 @@ impl<C: ECDSACurve, T: Borrow<C::Scalar>> MulAssign<T> for ProjectivePoint<C> {
 }
 
 // Implementation of projective arithmetic.
+//
+// Every addition below is the complete one. The curve's add precompile takes two points with
+// different x and nothing else, so the identity on either side, a point and itself, and a point
+// and its opposite are told apart first.
 
 impl<C: ECDSACurve> Neg for ProjectivePoint<C> {
     type Output = ProjectivePoint<C>;
@@ -196,7 +201,8 @@ impl<C: ECDSACurve> Add<ProjectivePoint<C>> for ProjectivePoint<C> {
     type Output = ProjectivePoint<C>;
 
     fn add(mut self, rhs: ProjectivePoint<C>) -> Self::Output {
-        self.as_mut_zkvm_point().add_assign(rhs.as_zkvm_point());
+        self.as_mut_zkvm_point()
+            .complete_add_assign(rhs.as_zkvm_point());
 
         self
     }
@@ -206,7 +212,8 @@ impl<C: ECDSACurve> Add<&ProjectivePoint<C>> for ProjectivePoint<C> {
     type Output = ProjectivePoint<C>;
 
     fn add(mut self, rhs: &ProjectivePoint<C>) -> Self::Output {
-        self.as_mut_zkvm_point().add_assign(rhs.as_zkvm_point());
+        self.as_mut_zkvm_point()
+            .complete_add_assign(rhs.as_zkvm_point());
 
         self
     }
@@ -244,27 +251,29 @@ impl<'a, C: ECDSACurve> Sum<&'a ProjectivePoint<C>> for ProjectivePoint<C> {
 
 impl<C: ECDSACurve> AddAssign<ProjectivePoint<C>> for ProjectivePoint<C> {
     fn add_assign(&mut self, rhs: ProjectivePoint<C>) {
-        self.as_mut_zkvm_point().add_assign(rhs.as_zkvm_point());
+        self.as_mut_zkvm_point()
+            .complete_add_assign(rhs.as_zkvm_point());
     }
 }
 
 impl<C: ECDSACurve> AddAssign<&ProjectivePoint<C>> for ProjectivePoint<C> {
     fn add_assign(&mut self, rhs: &ProjectivePoint<C>) {
-        self.as_mut_zkvm_point().add_assign(rhs.as_zkvm_point());
+        self.as_mut_zkvm_point()
+            .complete_add_assign(rhs.as_zkvm_point());
     }
 }
 
 impl<C: ECDSACurve> SubAssign<ProjectivePoint<C>> for ProjectivePoint<C> {
     fn sub_assign(&mut self, rhs: ProjectivePoint<C>) {
         self.as_mut_zkvm_point()
-            .add_assign(rhs.neg().as_zkvm_point());
+            .complete_add_assign(rhs.neg().as_zkvm_point());
     }
 }
 
 impl<C: ECDSACurve> SubAssign<&ProjectivePoint<C>> for ProjectivePoint<C> {
     fn sub_assign(&mut self, rhs: &ProjectivePoint<C>) {
         self.as_mut_zkvm_point()
-            .add_assign(rhs.neg().as_zkvm_point());
+            .complete_add_assign(rhs.neg().as_zkvm_point());
     }
 }
 
@@ -294,13 +303,13 @@ impl<C: ECDSACurve> Add<&AffinePoint<C>> for ProjectivePoint<C> {
 
 impl<C: ECDSACurve> AddAssign<AffinePoint<C>> for ProjectivePoint<C> {
     fn add_assign(&mut self, rhs: AffinePoint<C>) {
-        self.as_mut_zkvm_point().add_assign(&rhs.inner);
+        self.as_mut_zkvm_point().complete_add_assign(&rhs.inner);
     }
 }
 
 impl<C: ECDSACurve> AddAssign<&AffinePoint<C>> for ProjectivePoint<C> {
     fn add_assign(&mut self, rhs: &AffinePoint<C>) {
-        self.as_mut_zkvm_point().add_assign(&rhs.inner);
+        self.as_mut_zkvm_point().complete_add_assign(&rhs.inner);
     }
 }
 
@@ -325,7 +334,7 @@ impl<C: ECDSACurve> SubAssign<AffinePoint<C>> for ProjectivePoint<C> {
         let projective = ProjectivePoint { inner: rhs }.neg();
 
         self.as_mut_zkvm_point()
-            .add_assign(projective.as_zkvm_point());
+            .complete_add_assign(projective.as_zkvm_point());
     }
 }
 
@@ -334,7 +343,7 @@ impl<C: ECDSACurve> SubAssign<&AffinePoint<C>> for ProjectivePoint<C> {
         let projective = ProjectivePoint { inner: *rhs }.neg();
 
         self.as_mut_zkvm_point()
-            .add_assign(projective.as_zkvm_point());
+            .complete_add_assign(projective.as_zkvm_point());
     }
 }
 
@@ -423,19 +432,4 @@ fn be_bytes_to_le_words<T: AsMut<[u8]>>(mut bytes: T) -> [u64; 4] {
         .chunks(8)
         .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
     core::array::from_fn(|_| iter.next().unwrap())
-}
-
-/// Convert big-endian bytes with the most significant bit first to little-endian bytes with the
-/// least significant bit first. Panics: If the bytes have len > 32.
-#[inline]
-fn be_bytes_to_le_bits(be_bytes: &[u8]) -> [bool; 256] {
-    let mut bits = [false; 256];
-    // Reverse the byte order to little-endian.
-    for (i, &byte) in be_bytes.iter().rev().enumerate() {
-        for j in 0..8 {
-            // Flip the bit order so the least significant bit is now the first bit of the chunk.
-            bits[i * 8 + j] = ((byte >> j) & 1) == 1;
-        }
-    }
-    bits
 }

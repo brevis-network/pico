@@ -627,20 +627,35 @@ static RECORDER_INSNS: AtomicU64 = AtomicU64::new(0);
 /// Of `RECORDER_INSNS`, those whose rows the recording blocks wrote directly.
 static RECORDER_DIRECT_INSNS: AtomicU64 = AtomicU64::new(0);
 
+/// The generated program this run measures: the one in the runtime-built library `PICO_AOT_LIBRARY`
+/// names, when set, else the one generated into `aot-generated/`.
+fn generated() -> &'static AotProgram {
+    static GENERATED: std::sync::OnceLock<&'static AotProgram> = std::sync::OnceLock::new();
+    GENERATED.get_or_init(|| match std::env::var_os("PICO_AOT_LIBRARY") {
+        // SAFETY: the variable names a library Pico's library build made, for this harness.
+        Some(path) => unsafe { pico_aot_runtime::library::load(std::path::Path::new(&path)) }
+            .unwrap_or_else(|e| panic!("PICO_AOT_LIBRARY: {e}")),
+        None => &pico_aot_dispatch::AOT,
+    })
+}
+
 /// The generated program, registered in its place: the same digest, stamp and code, reporting
 /// after every batch how many compiled blocks the run has entered; its recording entry point, if
 /// it has one, reports what the recording bodies ran.
-static COUNTED: AotProgram = {
-    let counted = AotProgram::stamped(
-        pico_aot_dispatch::AOT.elf_sha256(),
-        pico_aot_dispatch::AOT.codegen_stamp(),
-        run_counted,
-    );
-    match pico_aot_dispatch::AOT.record_entry() {
-        Some(_) => counted.with_recorder(run_counted_record),
-        None => counted,
-    }
-};
+fn counted() -> &'static AotProgram {
+    static COUNTED: std::sync::OnceLock<AotProgram> = std::sync::OnceLock::new();
+    COUNTED.get_or_init(|| {
+        let counted = AotProgram::stamped(
+            generated().elf_sha256(),
+            generated().codegen_stamp(),
+            run_counted,
+        );
+        match generated().record_entry() {
+            Some(_) => counted.with_recorder(run_counted_record),
+            None => counted,
+        }
+    })
+}
 
 /// The snapshot thread's entry point. A replay core that reached it would have its blocks counted
 /// as the snapshot thread's, so it is refused.
@@ -652,16 +667,16 @@ fn run_counted(emu: &mut AotEmulatorCore) -> Result<(), String> {
                 .into(),
         );
     }
-    let result = pico_aot_dispatch::AOT.run(emu);
+    let result = generated().run(emu);
     DISPATCHES.store(emu.compiled_block_dispatches(), Ordering::Relaxed);
     result
 }
 
 /// Only a replay core runs the recording entry point.
 fn run_counted_record(emu: &mut AotEmulatorCore) -> Result<(), String> {
-    let record = pico_aot_dispatch::AOT
+    let record = generated()
         .record_entry()
-        .expect("COUNTED has a recording entry point only when the program does");
+        .expect("counted() has a recording entry point only when the program does");
     let before = (
         emu.compiled_block_dispatches(),
         emu.recorder_body_dispatches(),
@@ -685,7 +700,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Registers the generated program, refusing the stub and code generated from another ELF.
 fn register(elf: &[u8], path: &Path) -> Result<(), String> {
-    let generated = pico_aot_dispatch::AOT;
+    let generated = *generated();
     if generated.is_stub() {
         return Err(
             "aot-generated/ holds the bootstrap stub, which has no compiled code; generate the \
@@ -702,7 +717,7 @@ fn register(elf: &[u8], path: &Path) -> Result<(), String> {
             hex(&elf_sha256)
         ));
     }
-    pico_aot_runtime::register(&COUNTED).map_err(|e| e.to_string())
+    pico_aot_runtime::register(counted()).map_err(|e| e.to_string())
 }
 
 /// What an arm measured; the result line's arm-specific keys.
@@ -1060,7 +1075,7 @@ fn through_prover(args: &Args, elf: &[u8]) -> Result<Measured, String> {
     let env_chunk_size = env_chunk_size()?;
     let mut builder = builder(elf, env_chunk_size, env_concurrency()?)?;
     if args.arm.runs_aot() {
-        builder = builder.aot(&COUNTED);
+        builder = builder.aot(counted());
     }
     if args.arm.aot_workers() {
         builder = builder.aot_workers();
@@ -1473,7 +1488,7 @@ fn replay_chunks(args: &Args, elf: &[u8]) -> Result<Measured, String> {
     check_aot_engine(
         raw_engines.as_deref(),
         &engines,
-        pico_aot_dispatch::AOT.record_entry().is_some(),
+        generated().record_entry().is_some(),
     )?;
     let opts = opts(chunk_size).with_snapshot_main(SnapshotMainMode::Aot);
     let stdin = emulator_stdin(&args.input);
@@ -2328,7 +2343,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
         dash(measured.chunks),
         dash(measured.records),
         dash(measured.committed.map(|bytes| hex(&Sha256::digest(bytes)))),
-        dash(aot.then(|| hex(&pico_aot_dispatch::AOT.elf_sha256()))),
+        dash(aot.then(|| hex(&generated().elf_sha256()))),
         dash(aot.then_some(dispatches)),
         dash(worker_dispatches),
         dash(recorder.map(|(dispatches, ..)| dispatches)),

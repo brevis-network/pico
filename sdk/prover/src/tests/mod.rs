@@ -7,6 +7,8 @@
 mod act4;
 #[cfg(feature = "aot")]
 mod aot;
+#[cfg(feature = "aot-build")]
+mod aot_library;
 mod chain;
 mod chunks;
 mod committed;
@@ -23,6 +25,8 @@ mod export;
 mod fixture;
 #[cfg(feature = "cuda")]
 mod gpu;
+mod heap;
+mod math_functions;
 mod memory_functions;
 mod options;
 mod pipeline;

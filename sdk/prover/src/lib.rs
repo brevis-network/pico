@@ -40,7 +40,8 @@
 //! cycle count. [`Prover::execute_chunked`] emulates as proving does, chunk by chunk, and returns an
 //! [`Execution`] that also counts chunks and precompile calls. Both are on [`ProverBuilder`] too,
 //! without keygen. [`ProverBuilder::estimate_cost`] emulates and reports the trace rows proving
-//! would fill, per RISC-V AIR.
+//! would fill, per RISC-V AIR, and [`ProverBuilder::execute_with_cost`] reports that and
+//! `execute_chunked`'s [`Execution`] from one emulation.
 //!
 //! # Verifying outside this crate
 //!
@@ -143,6 +144,11 @@
 //! arithmetic bounds emulating a block heavy in them: on four RTX 5090s, a p99 reth block's
 //! `execute` went from 21-39 s to 9-13 s with the three, and its `prove` from 27-44 s to 14-17 s.
 //!
+//! A binary that turns on `tcmalloc` must also link with `-Wl,--wrap=pthread_create` on Linux, or
+//! a long-running prover leaks a tcmalloc thread cache for every short-lived thread.
+//! Emit it from the binary's `build.rs`, under the feature that turns `tcmalloc` on:
+//! `println!("cargo:rustc-link-arg=-Wl,--wrap=pthread_create");`.
+//!
 //! # Not here
 //!
 //! The Groth16 proving key, the Groth16 proof and the on-chain verifier are made outside this
@@ -150,6 +156,8 @@
 //! `cargo pico prove --evm` takes them the rest of the way with gnark, and `contracts/` holds the
 //! verifier.
 
+#[cfg(feature = "aot")]
+mod aot_library;
 mod artifact;
 mod binding;
 mod committed;
@@ -157,6 +165,8 @@ mod cost;
 mod error;
 #[cfg(feature = "multi-field-transcript")]
 mod evm;
+#[cfg(any(feature = "pure-build", feature = "aot-build"))]
+mod library_build;
 mod phase;
 mod proof;
 mod prover;
@@ -164,6 +174,10 @@ mod pure;
 mod stdin;
 mod types;
 
+#[cfg(feature = "aot")]
+pub use aot_library::AotLibrary;
+#[cfg(feature = "aot-build")]
+pub use aot_library::{build_aot_library, AotBuildOptions};
 pub use artifact::{ProofArtifact, FORMAT_VERSION};
 pub use committed::CommittedValues;
 pub use cost::{ChipCost, CostComponent, CostEstimate};

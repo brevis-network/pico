@@ -9,7 +9,10 @@ use std::{
     thread,
 };
 
-use pico_aot_runtime::{register, AotEmulatorCore, AotError, AotProgram};
+use pico_aot_runtime::{
+    activate, activate_interpreted, register, register_interpreted, AotEmulatorCore, AotError,
+    AotProgram,
+};
 use pico_vm::{
     compiler::riscv::program::Program,
     emulator::{
@@ -479,6 +482,159 @@ fn the_same_elf_without_a_recording_entry_point_after_one_with_is_refused() {
             );
             assert!(is_aot_replay_factory_registered());
             assert_eq!(register(&RECORDING), Ok(()));
+        },
+    );
+}
+
+/// A run on the snapshot factory: the instruction count the current program's entry point left.
+fn cycles_of_current_program() -> u64 {
+    let mut emulator = create_aot_emulator(
+        Arc::new(Program::default()),
+        Vec::new(),
+        aot_opts(ReplayWorkers::Interpreter),
+        Arc::new(RecordFinalPvsState::default()),
+    )
+    .expect("the snapshot factory is installed");
+    let (_, report) = emulator.next_state_batch().expect("the entry point halts");
+    report.current_cycle
+}
+
+fn halt_after_one(emu: &mut AotEmulatorCore) -> Result<(), String> {
+    emu.insn_count = 1;
+    emu.pc = 0;
+    Ok(())
+}
+
+fn halt_after_two(emu: &mut AotEmulatorCore) -> Result<(), String> {
+    emu.insn_count = 2;
+    emu.pc = 0;
+    Ok(())
+}
+
+/// A switchable program stays while a lease on it lives, another takes its place once none does,
+/// and the factories run whichever is current.
+#[test]
+fn an_activated_program_switches_only_once_no_lease_is_held() {
+    static FIRST: AotProgram =
+        AotProgram::stamped([20; 32], AotProgram::CODEGEN_STAMP, halt_after_one);
+    static SECOND: AotProgram =
+        AotProgram::stamped([21; 32], AotProgram::CODEGEN_STAMP, halt_after_two);
+
+    in_own_process(
+        "an_activated_program_switches_only_once_no_lease_is_held",
+        || {
+            let first = activate(&FIRST).expect("the first program activates");
+            let again = activate(&FIRST).expect("the same program takes another lease");
+            assert_eq!(cycles_of_current_program(), 1);
+
+            assert_eq!(
+                activate(&SECOND).expect_err("a lease holds the first program"),
+                AotError::Busy {
+                    active: [20; 32],
+                    requested: [21; 32],
+                }
+            );
+            drop(first);
+            assert!(
+                matches!(activate(&SECOND), Err(AotError::Busy { .. })),
+                "one lease is still held"
+            );
+            drop(again);
+
+            let second = activate(&SECOND).expect("no lease holds the first program");
+            assert_eq!(second.program().elf_sha256(), [21; 32]);
+            assert_eq!(cycles_of_current_program(), 2);
+            drop(second);
+
+            let back = activate(&FIRST).expect("switching back is a switch like any other");
+            assert_eq!(cycles_of_current_program(), 1);
+            drop(back);
+        },
+    );
+}
+
+/// The two ways of taking a program exclude each other, but each accepts the program the other
+/// took.
+#[test]
+fn a_registered_program_is_fixed_for_activate_too() {
+    static FIXED: AotProgram = AotProgram::stamped([22; 32], AotProgram::CODEGEN_STAMP, halt);
+    static OTHER: AotProgram = AotProgram::stamped([23; 32], AotProgram::CODEGEN_STAMP, halt_too);
+
+    in_own_process("a_registered_program_is_fixed_for_activate_too", || {
+        assert_eq!(register(&FIXED), Ok(()));
+        assert_eq!(
+            activate(&OTHER).map(drop),
+            Err(AotError::Conflict {
+                registered: [22; 32],
+                requested: [23; 32],
+            })
+        );
+        assert!(matches!(
+            activate_interpreted(),
+            Err(AotError::Conflict { .. })
+        ));
+        let lease = activate(&FIXED).expect("the registered program itself");
+        drop(lease);
+        assert!(matches!(activate(&OTHER), Err(AotError::Conflict { .. })));
+    });
+}
+
+#[test]
+fn an_activated_program_refuses_another_registration() {
+    static ACTIVE: AotProgram = AotProgram::stamped([24; 32], AotProgram::CODEGEN_STAMP, halt);
+    static OTHER: AotProgram = AotProgram::stamped([25; 32], AotProgram::CODEGEN_STAMP, halt_too);
+
+    in_own_process("an_activated_program_refuses_another_registration", || {
+        drop(activate(&ACTIVE).expect("activates"));
+        assert_eq!(
+            register(&OTHER),
+            Err(AotError::Conflict {
+                registered: [24; 32],
+                requested: [25; 32],
+            })
+        );
+        assert_eq!(register_interpreted().map_err(|_| ()), Err(()));
+    });
+}
+
+/// The stub, then compiled code with a recording entry point: the replay workers' factory goes in
+/// with the program that has one.
+#[test]
+fn the_interpreted_runtime_then_a_recording_program_installs_its_workers() {
+    static RECORDING: AotProgram =
+        AotProgram::stamped([26; 32], AotProgram::CODEGEN_STAMP, halt_after_two)
+            .with_recorder(halt_too);
+
+    in_own_process(
+        "the_interpreted_runtime_then_a_recording_program_installs_its_workers",
+        || {
+            let stub = activate_interpreted().expect("the stub activates");
+            assert!(stub.program().is_stub());
+            assert!(!is_aot_replay_factory_registered());
+            assert!(matches!(activate(&RECORDING), Err(AotError::Busy { .. })));
+            drop(stub);
+
+            let recording = activate(&RECORDING).expect("no lease holds the stub");
+            assert!(is_aot_replay_factory_registered());
+            assert_eq!(cycles_of_current_program(), 2);
+            drop(recording);
+        },
+    );
+}
+
+#[test]
+fn activate_refuses_the_stub_and_a_foreign_stamp_without_installing() {
+    static STALE: AotProgram = AotProgram::stamped([27; 32], 0, halt);
+
+    in_own_process(
+        "activate_refuses_the_stub_and_a_foreign_stamp_without_installing",
+        || {
+            assert_eq!(activate(&AotProgram::STUB).map(drop), Err(AotError::Stub));
+            assert!(matches!(
+                activate(&STALE),
+                Err(AotError::CodegenStamp { found: 0, .. })
+            ));
+            assert!(!is_aot_factory_registered());
         },
     );
 }

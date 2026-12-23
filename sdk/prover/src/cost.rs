@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use pico_mle_core::p3_air::BaseAir;
 use pico_vm::{
+    emulator::riscv::record::EmulationRecord,
     instances::chiptype::riscv_chiptype::RiscvChipType,
-    machine::chip::ChipBehavior,
+    machine::chip::{ChipBehavior, MetaChip},
     mle::machine::riscv::{air_id, air_id_for, air_name, natural_air_rows},
 };
 
@@ -101,22 +102,50 @@ impl CostEstimate {
     }
 
     pub(crate) fn from_emulation(emulated: Emulation) -> Self {
-        let (records, cycles) = (emulated.records, emulated.execution.cycles);
-        let chips = RiscvChipType::<Kb>::all_chips();
-        let widths: BTreeMap<usize, usize> = chips
+        let mut tally = RowTally::new();
+        // One record at a time, so the augmented copy of only one is alive.
+        for record in emulated.records {
+            tally.add(record);
+        }
+        tally.finish(emulated.execution.cycles)
+    }
+}
+
+/// A [`CostEstimate`] summed a record at a time, so a caller can let each record go once it is
+/// counted.
+pub(crate) struct RowTally {
+    chips: Vec<MetaChip<Kb, RiscvChipType<Kb>>>,
+    rows: BTreeMap<usize, u64>,
+    records: usize,
+}
+
+impl RowTally {
+    pub(crate) fn new() -> Self {
+        Self {
+            chips: RiscvChipType::<Kb>::all_chips(),
+            rows: BTreeMap::new(),
+            records: 0,
+        }
+    }
+
+    /// Adds the natural rows `record` fills, per AIR, and drops it.
+    pub(crate) fn add(&mut self, record: EmulationRecord) {
+        for (id, n) in natural_air_rows(&self.chips, record) {
+            *self.rows.entry(id).or_default() += n as u64;
+        }
+        self.records += 1;
+    }
+
+    /// The estimate of the run whose records were added, which ran for `cycles`.
+    pub(crate) fn finish(self, cycles: u64) -> CostEstimate {
+        let widths: BTreeMap<usize, usize> = self
+            .chips
             .iter()
             .filter_map(|chip| Some((air_id_for(&chip.name())?, BaseAir::<Kb>::width(chip))))
             .collect();
-        let count = records.len();
-        let mut rows: BTreeMap<usize, u64> = BTreeMap::new();
-        // One record at a time, so the augmented copy of only one is alive.
-        for record in records {
-            for (id, n) in natural_air_rows(&chips, record) {
-                *rows.entry(id).or_default() += n as u64;
-            }
-        }
-        Self {
-            chips: rows
+        CostEstimate {
+            chips: self
+                .rows
                 .into_iter()
                 .map(|(id, rows)| ChipCost {
                     name: air_name(id).expect("an air id from the air table"),
@@ -126,7 +155,7 @@ impl CostEstimate {
                 })
                 .collect(),
             cycles,
-            records: count,
+            records: self.records,
         }
     }
 }

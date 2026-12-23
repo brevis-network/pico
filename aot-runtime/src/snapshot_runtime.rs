@@ -6,26 +6,33 @@
 //! The VM keeps one factory of each per process and the first install wins
 //! (`pico_vm::emulator::aot::register_aot_factory` and `register_aot_replay_factory`, which say
 //! whether a call was the one, and `register_aot_factories`, which installs a program's pair whole
-//! or not at all), and
-//! generated code installs its block lookup the same way on its first run, without a word
-//! (`set_lookup_block_fn`). So a process runs one AOT program. [`register`] keys the program by its
-//! ELF digest, refuses code generated against another codegen stamp, and refuses anything that
-//! would leave the slot holding another; [`register_interpreted`] installs the runtime with no
-//! compiled code under the same one-per-process rule.
+//! or not at all). This crate's factories run the program it holds, which it takes in one of two
+//! ways, and a process takes one of them only:
 //!
-//! An install is whole or refused. The program the factories run is in place before the VM takes
-//! either, the VM takes the pair in one step, and the program counts as registered only once it
-//! has: a refused install leaves no factory of this crate's behind, and a retry is refused too.
+//! - [`register`] and [`register_interpreted`] fix the program for the life of the process, keyed
+//!   by its ELF digest: anything else is refused afterwards. A program linked into the binary goes
+//!   this way.
+//! - [`activate`] and [`activate_interpreted`] make a program current while the [`AotLease`] they
+//!   return lives, and another may take its place once no lease is held. A service that loads a
+//!   guest's library at run time goes this way, one guest after another.
+//!
+//! Both refuse code generated against another codegen stamp, and anything while a factory
+//! installed without this crate holds a slot. An install is whole or refused: the program the
+//! factories run is in place before the VM takes either, the VM takes the pair in one step, and a
+//! refused install leaves no factory of this crate's behind.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{
+    atomic::{AtomicPtr, Ordering},
+    Arc, Mutex, PoisonError,
+};
 
 use pico_vm::{
     chips::chips::riscv_memory::event::MemoryRecord,
     compiler::riscv::program::Program,
     emulator::{
         aot::{
-            register_aot_factories, split_segments, splits_batch, AotReplayEmulator,
-            AotSnapshotEmulator,
+            is_aot_replay_factory_registered, register_aot_factories, register_aot_replay_factory,
+            split_segments, splits_batch, AotReplayEmulator, AotSnapshotEmulator,
         },
         opts::EmulatorOpts,
         riscv::{
@@ -43,18 +50,51 @@ use crate::{
 };
 
 /// The program this crate's factories run, set before the VM takes either, so neither finds it
-/// missing. Never emptied: a refused install leaves it set, for a program no factory runs.
-static PROGRAM: OnceLock<&'static AotProgram> = OnceLock::new();
+/// missing; null until then. Only [`REGISTRY`]'s holder stores it.
+static CURRENT: AtomicPtr<AotProgram> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The program [`install`] installed, recorded only once the VM has taken its factories. Held
-/// locked for the whole of [`install`], so its checks and its install are one step to any other
-/// caller of it.
-static REGISTERED: Mutex<Option<&'static AotProgram>> = Mutex::new(None);
+/// How the process took its program, and the leases on it. Held locked for the whole of a
+/// registration, so its checks and its install are one step to any other caller.
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry {
+    mode: None,
+    leases: 0,
+});
+
+struct Registry {
+    /// `None` until an install the VM took.
+    mode: Option<Mode>,
+    /// Live [`AotLease`]s on the current program.
+    leases: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// [`register`]: the program is the process's for good.
+    Fixed,
+    /// [`activate`]: the program is current while a lease lives.
+    Switchable,
+}
 
 fn installed_program() -> &'static AotProgram {
-    PROGRAM
-        .get()
-        .expect("set before the VM takes either factory")
+    let program = CURRENT.load(Ordering::Acquire);
+    assert!(!program.is_null(), "set before the VM takes either factory");
+    // SAFETY: only ever a `&'static AotProgram`.
+    unsafe { &*program }
+}
+
+fn set_current(program: &'static AotProgram) {
+    CURRENT.store(std::ptr::from_ref(program).cast_mut(), Ordering::Release);
+}
+
+fn current() -> Option<&'static AotProgram> {
+    // SAFETY: null or a `&'static AotProgram`.
+    unsafe { CURRENT.load(Ordering::Acquire).as_ref() }
+}
+
+/// Whether `a` and `b` are one program to the registry: the same ELF, and both with or both without
+/// a recording entry point.
+fn same(a: &AotProgram, b: &AotProgram) -> bool {
+    a.elf_sha256 == b.elf_sha256 && a.run_record.is_some() == b.run_record.is_some()
 }
 
 struct SharedSnapshotAot {
@@ -234,27 +274,96 @@ fn create_replay_aot(
     target_global_clk: u64,
     final_segment: bool,
 ) -> Box<dyn AotReplayEmulator> {
-    let run_record = installed_program()
-        .run_record
-        .expect("installed only for a program with a recording entry point");
+    let aot = installed_program();
+    let run_record = aot.run_record.unwrap_or_else(|| {
+        panic!(
+            "AOT replay workers were asked for while the current AOT program, for ELF {}, has no \
+             recording entry point",
+            Sha256Hex(&aot.elf_sha256)
+        )
+    });
     Box::new(ReplayAot {
         emulator: AotEmulatorCore::recover(program, state, target_global_clk, final_segment),
         run_record,
     })
 }
 
-/// Registers `program` as this process's AOT code: its ordinary entry point for the snapshot
-/// thread (`SnapshotMainMode::Aot`), its recording entry point for the replay workers
+/// Registers `program` as this process's AOT code for good: its ordinary entry point for the
+/// snapshot thread (`SnapshotMainMode::Aot`), its recording entry point for the replay workers
 /// (`ReplayWorkers::Aot`). Without a recording entry point it registers for the snapshot thread
 /// alone, and the pipeline refuses AOT replay workers rather than run anything in their place.
 ///
 /// One program per process, identified by its ELF digest and whether it has a recording entry
 /// point. Registering the same program again is `Ok`. Refused, with no factory installed:
 /// [`AotProgram::STUB`]; a program whose codegen stamp is not [`AotProgram::CODEGEN_STAMP`]; any
-/// program other than the one already registered; and any program while a factory installed
-/// without this function holds the slot, whether it got there before the call or during it, since
-/// the program behind it cannot be known.
+/// program other than the one already registered or activated; and any program while a factory
+/// installed without this function holds the slot, whether it got there before the call or during
+/// it, since the program behind it cannot be known.
 pub fn register(program: &'static AotProgram) -> Result<(), AotError> {
+    check(program)?;
+    install(program)
+}
+
+/// The runtime with no compiled code, which [`register_interpreted`] and
+/// [`activate_interpreted`] install.
+static INTERPRETED: AotProgram = AotProgram::STUB;
+
+/// Registers the AOT runtime without compiled code for good: the snapshot thread interprets every
+/// block with the runtime's own interpreter and precompile backends, for any ELF. With no recording
+/// entry point, AOT replay workers are refused.
+/// It runs no generated code and reports none (`0 compiled-block dispatches`). Same
+/// one-per-process rule as [`register`]: a compiled program is refused once this is in, and this
+/// once one is.
+pub fn register_interpreted() -> Result<(), AotError> {
+    install(&INTERPRETED)
+}
+
+/// Makes `program` the AOT code the pipeline runs while the returned lease lives, as [`register`]
+/// does for good. Another program may take its place once every lease is dropped, so a process can
+/// run one guest's code after another's; asking for another while a lease is held is
+/// [`AotError::Busy`]. The same program again takes another lease.
+///
+/// Refused as [`register`] refuses, and also once the process has registered for good, unless
+/// `program` is the one it registered. A program without a recording entry point activated where
+/// one with it went before leaves the AOT replay workers' factory installed: the pipeline is then
+/// not to ask for them, which is the caller's to check.
+pub fn activate(program: &'static AotProgram) -> Result<AotLease, AotError> {
+    check(program)?;
+    lease(program)
+}
+
+/// [`activate`] for the runtime with no compiled code ([`register_interpreted`]'s).
+pub fn activate_interpreted() -> Result<AotLease, AotError> {
+    lease(&INTERPRETED)
+}
+
+/// Keeps the program [`activate`] made current in place while it lives.
+#[must_use = "the program can be switched as soon as the lease is dropped"]
+pub struct AotLease {
+    program: &'static AotProgram,
+}
+
+impl AotLease {
+    /// The program this lease holds in place.
+    pub fn program(&self) -> &'static AotProgram {
+        self.program
+    }
+}
+
+impl Drop for AotLease {
+    fn drop(&mut self) {
+        let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+        registry.leases -= 1;
+    }
+}
+
+impl std::fmt::Debug for AotLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AotLease({})", Sha256Hex(&self.program.elf_sha256))
+    }
+}
+
+fn check(program: &AotProgram) -> Result<(), AotError> {
     if program.is_stub() {
         return Err(AotError::Stub);
     }
@@ -264,44 +373,85 @@ pub fn register(program: &'static AotProgram) -> Result<(), AotError> {
             expected: AotProgram::CODEGEN_STAMP,
         });
     }
-    install(program)
+    Ok(())
 }
 
-/// The runtime with no compiled code, which [`register_interpreted`] installs.
-static INTERPRETED: AotProgram = AotProgram::STUB;
-
-/// Registers the AOT runtime without compiled code: the snapshot thread interprets every block with
-/// the runtime's own interpreter and precompile backends, for any ELF. With no recording entry
-/// point, AOT replay workers are refused.
-/// It runs no generated code and reports none (`0 compiled-block dispatches`). Same
-/// one-per-process rule as [`register`]: a compiled program is refused once this is in, and this
-/// once one is.
-pub fn register_interpreted() -> Result<(), AotError> {
-    install(&INTERPRETED)
+fn conflict(current: &AotProgram, program: &AotProgram) -> AotError {
+    AotError::Conflict {
+        registered: current.elf_sha256,
+        requested: program.elf_sha256,
+    }
 }
 
 fn install(program: &'static AotProgram) -> Result<(), AotError> {
-    let mut registered = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(current) = *registered {
+    let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+    if registry.mode.is_some() {
+        let current = installed_program();
         // The first registration alone decides whether AOT replay workers exist.
-        let same = current.elf_sha256 == program.elf_sha256
-            && current.run_record.is_some() == program.run_record.is_some();
-        return if same {
+        return if same(current, program) {
+            registry.mode = Some(Mode::Fixed);
             Ok(())
         } else {
-            Err(AotError::Conflict {
-                registered: current.elf_sha256,
-                requested: program.elf_sha256,
-            })
+            Err(conflict(current, program))
         };
     }
-    // `PROGRAM` is already set only by an install the VM refused: a factory installed without
-    // this function holds a slot, and a slot is never emptied.
-    let replay = program.run_record.map(|_| create_replay_aot as _);
-    if PROGRAM.set(program).is_err() || !register_aot_factories(create_snapshot_aot, replay) {
+    install_factories(program)?;
+    registry.mode = Some(Mode::Fixed);
+    Ok(())
+}
+
+fn lease(program: &'static AotProgram) -> Result<AotLease, AotError> {
+    let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+    match registry.mode {
+        None => {
+            install_factories(program)?;
+            registry.mode = Some(Mode::Switchable);
+        }
+        Some(Mode::Fixed) => {
+            let current = installed_program();
+            if !same(current, program) {
+                return Err(conflict(current, program));
+            }
+        }
+        Some(Mode::Switchable) => {
+            let current = installed_program();
+            if !same(current, program) {
+                if registry.leases > 0 {
+                    return Err(AotError::Busy {
+                        active: current.elf_sha256,
+                        requested: program.elf_sha256,
+                    });
+                }
+                // The replay workers' factory goes in with the first program that has a recording
+                // entry point; the snapshot factory is in already.
+                if program.run_record.is_some()
+                    && !is_aot_replay_factory_registered()
+                    && !register_aot_replay_factory(create_replay_aot)
+                {
+                    return Err(AotError::ForeignFactory);
+                }
+                set_current(program);
+            }
+        }
+    }
+    registry.leases += 1;
+    Ok(AotLease {
+        program: current().expect("set by the install above"),
+    })
+}
+
+/// Hands the VM this crate's factories for `program`, set current first.
+fn install_factories(program: &'static AotProgram) -> Result<(), AotError> {
+    // `CURRENT` is already set only by an install the VM refused: a factory installed without
+    // this crate holds a slot, and a slot is never emptied.
+    if current().is_some() {
         return Err(AotError::ForeignFactory);
     }
-    *registered = Some(program);
+    set_current(program);
+    let replay = program.run_record.map(|_| create_replay_aot as _);
+    if !register_aot_factories(create_snapshot_aot, replay) {
+        return Err(AotError::ForeignFactory);
+    }
     Ok(())
 }
 

@@ -373,7 +373,9 @@ mod tests {
     fn every_precompile_the_interpreter_registers_runs_here_too() {
         let precompiles: BTreeSet<SyscallCode> = default_syscall_map::<KoalaBear>()
             .into_keys()
-            .filter(|code| code.should_send() != 0)
+            // MEMCPY and MEMSET go to the syscall table too, but are proven in the chunk and run
+            // on the core itself (`memory_copy`).
+            .filter(|code| code.should_send() != 0 && !code.is_in_chunk())
             .collect();
         let here: BTreeSet<SyscallCode> = precompiles
             .iter()

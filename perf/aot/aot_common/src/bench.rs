@@ -16,6 +16,23 @@ use pico_vm::{
 
 use crate::recycle_snapshot_memory;
 
+const DEFAULT_WARMUP_RUNS: usize = 1;
+const DEFAULT_BENCH_RUNS: usize = 5;
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+pub(crate) fn run_counts(warmup_var: &str, bench_var: &str) -> (usize, usize) {
+    let warmup_runs = env_usize(warmup_var, DEFAULT_WARMUP_RUNS);
+    let bench_runs = env_usize(bench_var, DEFAULT_BENCH_RUNS);
+    assert!(bench_runs > 0, "{bench_var} must be greater than zero");
+    (warmup_runs, bench_runs)
+}
+
 #[derive(Debug, Clone)]
 pub struct PipelineBenchSummary {
     pub label: &'static str,
@@ -101,6 +118,22 @@ where
     summaries
 }
 
+pub(crate) fn run_batches<E: Debug>(
+    mut next_batch: impl FnMut() -> Result<(RiscvEmulationState, EmulationReport), E>,
+) -> u32 {
+    let mut batch_count = 0;
+
+    loop {
+        let (snapshot, report) = next_batch().expect("AOT next_state_batch failed");
+        recycle_snapshot_memory(snapshot);
+        batch_count += 1;
+        if report.done {
+            break;
+        }
+    }
+    batch_count
+}
+
 pub fn run_aot_only_once<Emu, BuildEmu, RunBatch, E>(
     label: &'static str,
     build_emu: BuildEmu,
@@ -114,16 +147,7 @@ where
 {
     let mut emu = build_emu();
     let started_at = Instant::now();
-    let mut batch_count = 0;
-
-    loop {
-        let (snapshot, report) = run_batch(&mut emu).expect("AOT next_state_batch failed");
-        recycle_snapshot_memory(snapshot);
-        batch_count += 1;
-        if report.done {
-            break;
-        }
-    }
+    let batch_count = run_batches(|| run_batch(&mut emu));
 
     AotOnlyBenchSummary {
         label,

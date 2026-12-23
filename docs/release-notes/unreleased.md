@@ -1,5 +1,3 @@
-# Unreleased changes on `main`
+# Unreleased changes
 
-What `main` carries past `v3.2.0`. The version stays `3.2.0` until the next release is tagged.
-
-Nothing yet.
+Changes after [Pico 3.3](./3.3.md) are recorded here.

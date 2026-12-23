@@ -866,6 +866,101 @@ impl AotEmulatorCore {
     }
 }
 
+impl AotEmulatorCore {
+    /// The interpreter's `mr` for a syscall proven in the chunk: a read of the dword at `addr` at
+    /// `clk`, into the chunk's own memory window (not a syscall's), counted as the interpreter
+    /// counts a syscall's access. The caller sets `ChunkSplitState::in_chunk_syscall`.
+    pub(crate) fn read_dword_in_chunk<const EMIT: bool>(
+        &mut self,
+        sink: LentSink<'_>,
+        addr: u64,
+        clk: u32,
+    ) -> pico_vm::chips::chips::riscv_memory::event::MemoryReadRecord {
+        use pico_vm::chips::chips::riscv_memory::event::MemoryReadRecord;
+        self.track_chunk_split_address(addr);
+        self.chunk_split_state.add_syscall_memory_events(1);
+        let is_unconstrained = self.is_unconstrained_mode();
+        let (value, prev_chunk, prev_timestamp) = if is_unconstrained {
+            self.memory
+                .read_and_update_metadata_no_mark(addr, self.current_chunk, clk)
+        } else {
+            self.memory
+                .read_and_update_metadata(addr, self.current_chunk, clk)
+        };
+        let prev_record = MemoryRecord {
+            value,
+            chunk: prev_chunk,
+            timestamp: prev_timestamp,
+        };
+        if is_unconstrained {
+            self.record_unconstrained_memory_access(addr, prev_record);
+        }
+        self.snapshot_addr_if_needed(addr, &prev_record, Touch::Load);
+        let chunk = self.current_chunk;
+        if EMIT {
+            if let Some(sink) = sink {
+                sink.local_event(
+                    addr,
+                    prev_record,
+                    MemoryRecord {
+                        value,
+                        chunk,
+                        timestamp: clk,
+                    },
+                );
+            }
+        }
+        MemoryReadRecord::new(value, chunk, clk, prev_chunk, prev_timestamp)
+    }
+
+    /// The interpreter's `mw` for a syscall proven in the chunk: [`Self::read_dword_in_chunk`]'s
+    /// write. `touch` is [`Touch::PartialStore`] when `value` keeps some of the dword's bytes.
+    pub(crate) fn write_dword_in_chunk<const EMIT: bool>(
+        &mut self,
+        sink: LentSink<'_>,
+        addr: u64,
+        value: u64,
+        clk: u32,
+        touch: Touch,
+    ) -> pico_vm::chips::chips::riscv_memory::event::MemoryWriteRecord {
+        use pico_vm::chips::chips::riscv_memory::event::MemoryWriteRecord;
+        self.track_chunk_split_address(addr);
+        self.chunk_split_state.add_syscall_memory_events(1);
+        let is_unconstrained = self.is_unconstrained_mode();
+        let (prev_value, prev_chunk, prev_timestamp) = if is_unconstrained {
+            self.memory
+                .write_and_capture_prev_no_mark(addr, value, self.current_chunk, clk)
+        } else {
+            self.memory
+                .write_and_capture_prev(addr, value, self.current_chunk, clk)
+        };
+        let prev_record = MemoryRecord {
+            value: prev_value,
+            chunk: prev_chunk,
+            timestamp: prev_timestamp,
+        };
+        if is_unconstrained {
+            self.record_unconstrained_memory_access(addr, prev_record);
+        }
+        self.snapshot_addr_if_needed(addr, &prev_record, touch);
+        let chunk = self.current_chunk;
+        if EMIT {
+            if let Some(sink) = sink {
+                sink.local_event(
+                    addr,
+                    prev_record,
+                    MemoryRecord {
+                        value,
+                        chunk,
+                        timestamp: clk,
+                    },
+                );
+            }
+        }
+        MemoryWriteRecord::new(value, chunk, clk, prev_value, prev_chunk, prev_timestamp)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AotEmulatorCore, Touch};

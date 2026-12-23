@@ -63,157 +63,37 @@ impl<const N: usize> Limbs<N> {
     }
 }
 
-/// Cached modulus for a specific field
-pub struct CachedModulus<const N: usize> {
-    pub modulus: Limbs<N>,
-    pub n0_inv: u32,
-    pub r2: Limbs<N>,
-}
-
-impl<const N: usize> CachedModulus<N> {
-    /// Create from byte slice
-    pub fn from_bytes_le(bytes: &[u8]) -> Self {
-        let modulus = limbs_from_bytes_le::<N>(bytes);
-        Self::from_limbs(modulus)
-    }
-
-    /// Create from limb representation
-    pub fn from_limbs(modulus: Limbs<N>) -> Self {
-        let n0_inv = if modulus.is_zero() {
-            0
-        } else {
-            debug_assert!(modulus.limbs[0] & 1 == 1, "modulus must be odd");
-            montgomery_n0_inv(modulus.limbs[0])
-        };
-        let r2 = if modulus.is_zero() {
-            Limbs::zero()
-        } else {
-            montgomery_r2::<N>(&modulus)
-        };
-        Self {
-            modulus,
-            n0_inv,
-            r2,
-        }
-    }
-}
-
 // ============================================================================
 // Specialized limb sizes for different field types
 // ============================================================================
 
 /// Secp256k1 / BN254 field (256-bit = 8 u32 limbs)
 pub type Limbs8 = Limbs<8>;
-pub type CachedModulus8 = CachedModulus<8>;
 
 /// BLS12-381 field (384-bit = 12 u32 limbs)
 pub type Limbs12 = Limbs<12>;
-pub type CachedModulus12 = CachedModulus<12>;
 
 // ============================================================================
 // UINT256 operations
 // ============================================================================
 
-/// UINT256 modular multiplication using limb representation
+/// UINT256 modular multiplication using limb representation: `(x * y) mod modulus`, and
+/// `(x * y) mod 2^256` for a zero modulus, as the interpreter defines it.
+///
+/// Every nonzero modulus takes the full 512-bit product reduced by long division. Montgomery
+/// multiplication would have to rebuild its constants for each call's modulus, which costs far
+/// more than the division it saves.
 #[inline(always)]
 pub fn uint256_mod_mul(x: &Limbs8, y: &Limbs8, modulus: &Limbs8) -> Limbs8 {
     if modulus.is_zero() {
         return mul_low_limbs::<8>(x, y);
     }
-    if modulus.limbs[0] & 1 == 0 {
-        let product = mul_full_limbs_8(x, y);
-        return mod_reduce_16_by_8(product, modulus);
-    }
-
-    let modulus_cached = CachedModulus::<8>::from_limbs(*modulus);
-    let x_mont = montgomery_mul(x, &modulus_cached.r2, &modulus_cached);
-    let y_mont = montgomery_mul(y, &modulus_cached.r2, &modulus_cached);
-    let xy_mont = montgomery_mul(&x_mont, &y_mont, &modulus_cached);
-    montgomery_mul(&xy_mont, &Limbs::from_slice(&[1u32]), &modulus_cached)
+    mod_reduce_16_by_8(mul_full_limbs_8(x, y), modulus)
 }
-
-// ============================================================================
-// Future optimizations (commented out for now):
-// ============================================================================
-//
-// 1. Limb-level addition with carry propagation
-// 2. Montgomery multiplication for faster modular multiplication
-// 3. Karatsuba multiplication for large operands
-// 4. Barrett reduction for faster modular reduction
-// 5. Specialized reduction for known moduli (e.g., Secp256k1, BN254)
-//
-// These optimizations can be added incrementally while maintaining correctness.
 
 // ============================================================================
 // Internal helpers
 // ============================================================================
-
-#[inline(always)]
-fn limbs_from_bytes_le<const N: usize>(bytes: &[u8]) -> Limbs<N> {
-    let mut limbs = [0u32; N];
-    for (i, limb) in limbs.iter_mut().enumerate().take(N) {
-        let base = i * 4;
-        if base >= bytes.len() {
-            break;
-        }
-        let b0 = bytes[base];
-        let b1 = bytes.get(base + 1).copied().unwrap_or(0);
-        let b2 = bytes.get(base + 2).copied().unwrap_or(0);
-        let b3 = bytes.get(base + 3).copied().unwrap_or(0);
-        *limb = u32::from_le_bytes([b0, b1, b2, b3]);
-    }
-    Limbs { limbs }
-}
-
-#[inline(always)]
-fn montgomery_n0_inv(modulus_0: u32) -> u32 {
-    let inv = inv_mod_2_32(modulus_0);
-    inv.wrapping_neg()
-}
-
-#[inline(always)]
-fn inv_mod_2_32(a: u32) -> u32 {
-    let mut x = a;
-    x = x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x)));
-    x = x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x)));
-    x = x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x)));
-    x = x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x)));
-    x = x.wrapping_mul(2u32.wrapping_sub(a.wrapping_mul(x)));
-    x
-}
-
-#[inline(always)]
-fn montgomery_r2<const N: usize>(modulus: &Limbs<N>) -> Limbs<N> {
-    let mut r = Limbs::zero();
-    r.limbs[0] = 1;
-    for _ in 0..(N * 32 * 2) {
-        r = mod_add_limbs(&r, &r, modulus);
-    }
-    r
-}
-
-#[inline(always)]
-fn mod_add_limbs<const N: usize>(a: &Limbs<N>, b: &Limbs<N>, modulus: &Limbs<N>) -> Limbs<N> {
-    let (sum, carry) = add_limbs(a, b);
-    if carry != 0 || ge_limbs(&sum, modulus) {
-        let (reduced, _) = sub_limbs(&sum, modulus);
-        reduced
-    } else {
-        sum
-    }
-}
-
-#[inline(always)]
-fn add_limbs<const N: usize>(a: &Limbs<N>, b: &Limbs<N>) -> (Limbs<N>, u32) {
-    let mut out = [0u32; N];
-    let mut carry = 0u64;
-    for (i, out_limb) in out.iter_mut().enumerate().take(N) {
-        let sum = a.limbs[i] as u64 + b.limbs[i] as u64 + carry;
-        *out_limb = sum as u32;
-        carry = sum >> 32;
-    }
-    (Limbs { limbs: out }, carry as u32)
-}
 
 #[inline(always)]
 fn sub_limbs<const N: usize>(a: &Limbs<N>, b: &Limbs<N>) -> (Limbs<N>, u32) {
@@ -239,59 +119,6 @@ fn ge_limbs<const N: usize>(a: &Limbs<N>, b: &Limbs<N>) -> bool {
         }
     }
     true
-}
-
-#[inline(always)]
-fn montgomery_mul<const N: usize>(
-    a: &Limbs<N>,
-    b: &Limbs<N>,
-    modulus: &CachedModulus<N>,
-) -> Limbs<N> {
-    const MAX_DOUBLE: usize = MAX_LIMBS * 2;
-    let mut t = [0u64; MAX_DOUBLE + 2];
-
-    for i in 0..N {
-        let mut carry = 0u64;
-        for j in 0..N {
-            let idx = i + j;
-            let prod = t[idx] + (a.limbs[i] as u64) * (b.limbs[j] as u64) + carry;
-            t[idx] = prod & 0xFFFF_FFFF;
-            carry = prod >> 32;
-        }
-        let idx = i + N;
-        let sum = t[idx] + carry;
-        t[idx] = sum & 0xFFFF_FFFF;
-        t[idx + 1] += sum >> 32;
-    }
-
-    for i in 0..N {
-        let m = (t[i] as u32).wrapping_mul(modulus.n0_inv);
-        let mut carry = 0u64;
-        for j in 0..N {
-            let idx = i + j;
-            let prod = t[idx] + (m as u64) * (modulus.modulus.limbs[j] as u64) + carry;
-            t[idx] = prod & 0xFFFF_FFFF;
-            carry = prod >> 32;
-        }
-        let idx = i + N;
-        let sum = t[idx] + carry;
-        t[idx] = sum & 0xFFFF_FFFF;
-        t[idx + 1] += sum >> 32;
-    }
-
-    let mut out = [0u32; N];
-    for i in 0..N {
-        out[i] = t[i + N] as u32;
-    }
-    let mut result = Limbs { limbs: out };
-    // When t[2*N] != 0, the true result is 2^(N*32) + result, which is
-    // necessarily >= modulus. The subtraction in u32 wrapping arithmetic
-    // gives the correct reduced value.
-    if t[2 * N] != 0 || ge_limbs(&result, &modulus.modulus) {
-        let (reduced, _) = sub_limbs(&result, &modulus.modulus);
-        result = reduced;
-    }
-    result
 }
 
 #[inline(always)]
@@ -653,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn test_montgomery_mul_large_odd() {
+    fn test_uint256_mod_mul_odd_near_order() {
         let a = Limbs8::from_slice(&[
             0xD0364140, 0xBFD25E8C, 0xAF48A03B, 0xBAAEDCE6, 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFF,
             0xFFFFFFFF,
@@ -667,7 +494,7 @@ mod tests {
         let expected = ref_mulmod(&a, &b, &m);
         assert_eq!(
             got.limbs, expected.limbs,
-            "\nMontgomery carry bug!\ngot:      {:08X?}\nexpected: {:08X?}",
+            "\nuint256_mod_mul MISMATCH (odd, near the secp256k1 order)!\ngot:      {:08X?}\nexpected: {:08X?}",
             got.limbs, expected.limbs
         );
     }
@@ -706,6 +533,114 @@ mod tests {
                 "\nmod_reduce MISMATCH for even modulus delta={}!\nm:        {:08X?}\ngot:      {:08X?}\nexpected: {:08X?}",
                 delta, m.limbs, got.limbs, expected.limbs
             );
+        }
+    }
+    /// `uint256_mod_mul` against BigUint's `(x * y) mod m` (2^256 for m = 0) over fixed edge cases
+    /// and random operands whose widths and parity vary independently.
+    #[test]
+    fn test_uint256_mod_mul_matches_biguint() {
+        fn check(x: &Limbs8, y: &Limbs8, m: &Limbs8) {
+            let (bx, by, bm) = (
+                biguint_from_limbs8(x),
+                biguint_from_limbs8(y),
+                biguint_from_limbs8(m),
+            );
+            let modulus = if bm == BigUint::from(0u32) {
+                BigUint::from(1u32) << 256
+            } else {
+                bm
+            };
+            let want = limbs8_from_biguint(&((bx * by) % modulus));
+            let got = uint256_mod_mul(x, y, m);
+            assert_eq!(
+                got.limbs, want.limbs,
+                "x={:08X?} y={:08X?} m={:08X?}",
+                x.limbs, y.limbs, m.limbs
+            );
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let limbs = |words: usize, next: &mut dyn FnMut() -> u64| {
+            let mut l = [0u32; 8];
+            for w in l.iter_mut().take(words) {
+                *w = next() as u32;
+            }
+            if words > 0 {
+                match next() % 4 {
+                    0 => l[words - 1] = 1 + (next() % 7) as u32,
+                    1 => l[words - 1] |= 0x8000_0000,
+                    _ => {}
+                }
+            }
+            Limbs8 { limbs: l }
+        };
+        let mut fixed = vec![
+            Limbs8::zero(),
+            Limbs8 {
+                limbs: [0xFFFF_FFFF; 8],
+            },
+            Limbs8::from_slice(&[1, 0, 0, 0, 0, 0, 0, 0x8000_0000]),
+            Limbs8::from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]),
+            Limbs8::from_slice(&[0xFFFF_FFFF, 0xFFFF_FFFF]),
+            limbs8_from_biguint(
+                &BigUint::parse_bytes(
+                    b"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F",
+                    16,
+                )
+                .unwrap(),
+            ),
+            limbs8_from_biguint(
+                &BigUint::parse_bytes(
+                    b"30644E72E131A029B85045B68181585D97816A916871CA8D3C208C16D87CFD47",
+                    16,
+                )
+                .unwrap(),
+            ),
+        ];
+        for t in 1..=17u32 {
+            fixed.push(Limbs8::from_slice(&[t]));
+        }
+        for m in &fixed {
+            for x in &fixed {
+                for y in &fixed {
+                    check(x, y, m);
+                }
+            }
+        }
+        for _ in 0..30_000 {
+            let (wm, wx, wy) = (
+                (next() % 9) as usize,
+                (next() % 9) as usize,
+                (next() % 9) as usize,
+            );
+            let mut m = limbs(wm, &mut next);
+            match next() % 3 {
+                0 => m.limbs[0] |= 1,
+                1 => m.limbs[0] &= !1,
+                _ => {}
+            }
+            let (x, y) = (limbs(wx, &mut next), limbs(wy, &mut next));
+            check(&x, &y, &m);
+        }
+        // every normalisation shift 0..=31 at every modulus width, odd and even
+        for width in 1..=8usize {
+            for shift in 0..32u32 {
+                for _ in 0..40 {
+                    let mut m = limbs(width, &mut next);
+                    m.limbs[width - 1] = (0x8000_0000u32 >> shift)
+                        | (next() as u32).checked_shr(shift + 1).unwrap_or(0);
+                    if next() % 2 == 0 {
+                        m.limbs[0] |= 1;
+                    }
+                    let (x, y) = (limbs(8, &mut next), limbs(8, &mut next));
+                    check(&x, &y, &m);
+                }
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ mod constants;
 mod instructions_base;
 mod instructions_no_count;
 mod memory;
+mod memory_copy;
 mod recorder;
 mod registers;
 mod replay;

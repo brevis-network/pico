@@ -6,6 +6,8 @@
 /// AIR-trait wiring (preprocessed wrapper, `BaseAirWithPublicValues`, `PartitionedBaseAir`).
 pub mod air;
 pub mod apex;
+#[cfg(not(target_os = "zkvm"))]
+pub mod background;
 pub mod combine;
 // Compress prover: re-proves a complete combine root under the inner config at the compress
 // preset — the final compression layer, the proof that is handed out.
@@ -17,7 +19,9 @@ pub mod deferred;
 pub mod embed;
 pub mod exe;
 pub mod global_logup;
+// How a chunk's Global table is kept between its proof and its group proof.
 pub mod global_logup_nodes;
+mod packed_rows;
 pub mod recursion;
 pub mod riscv;
 pub mod shape;

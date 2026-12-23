@@ -1,5 +1,10 @@
-// memcpy for RV64IM, written for Pico: every load and store is naturally aligned. A misaligned
-// access runs, but each one is proven on the MemoryUnaligned chip, which holds few rows per chunk.
+// memcpy for RV64IM, written for Pico.
+//
+// 16 bytes or more go to the MEMCPY ecall, which the MemoryCopy chip proves in the chunk at one row
+// per destination dword, whatever the two addresses' offsets: up to 2048 bytes a call, which leaves
+// a0, a1 and a2 as they were. Shorter copies stay here, where every load and store is naturally
+// aligned. A misaligned access runs, but each one is proven on the MemoryUnaligned chip, which
+// holds few rows per chunk.
 //
 // - Under 8 bytes: one byte at a time.
 // - Otherwise the destination is aligned first, copying its up to 7 leading bytes one at a time.
@@ -20,6 +25,32 @@
 	.type	memcpy,@function
 // a0 = dst, returned; a1 = src; a2 = n. t0 walks dst.
 memcpy:
+	li	t1, 16
+	bltu	a2, t1, .Lmemcpy_sw
+	li	t1, 2048
+	bltu	t1, a2, .Lmemcpy_calls
+	li	t0, 0x136
+	ecall
+	ret
+	// Over 2048 bytes: a call per 2048, a0 and a1 moving on, the last call taking the rest. The
+	// ranges do not overlap (`memmove` copies overlapping ones itself), so the order is free.
+.Lmemcpy_calls:
+	mv	t2, a0
+	mv	t3, a2
+.Lmemcpy_call:
+	mv	a2, t3
+	bgeu	t1, t3, .Lmemcpy_last
+	mv	a2, t1
+.Lmemcpy_last:
+	li	t0, 0x136
+	ecall
+	add	a0, a0, a2
+	add	a1, a1, a2
+	sub	t3, t3, a2
+	bnez	t3, .Lmemcpy_call
+	mv	a0, t2
+	ret
+.Lmemcpy_sw:
 	mv	t0, a0
 	li	t1, 8
 	bltu	a2, t1, .Lmemcpy_bytes

@@ -162,7 +162,22 @@ pub trait GpuChipBehavior<F: Field>: ChipBehavior<F> {
     fn is_active_for_extra_record(&self, _record: &PreparedGpuEvents) -> bool {
         false
     }
+
+    /// A chip traced on the host: its main trace and the byte lookups it adds to the device
+    /// table, made from the record alone. The prover makes them on a thread of their own while
+    /// the device chips run, and adds the lookups in the chip's place in its order. `None` for a
+    /// chip traced on the device.
+    fn host_trace(&self, _input: &Self::Record) -> Option<HostTrace<F>> {
+        None
+    }
 }
+
+/// [`GpuChipBehavior::host_trace`]: a host-made main trace and the byte lookups it raises.
+#[cfg(feature = "cuda")]
+pub type HostTrace<F> = (
+    RowMajorMatrix<F>,
+    Vec<(crate::chips::chips::byte::event::ByteLookupEvent, usize)>,
+);
 
 /// Chip wrapper, includes interactions
 #[derive(Clone, Debug)]
@@ -333,6 +348,10 @@ where
 
     fn is_active_for_extra_record(&self, record: &PreparedGpuEvents) -> bool {
         self.chip.is_active_for_extra_record(record)
+    }
+
+    fn host_trace(&self, input: &C::Record) -> Option<HostTrace<F>> {
+        self.chip.host_trace(input)
     }
 
     fn gpu_generate_extra_record_and_main(

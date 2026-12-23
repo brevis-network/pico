@@ -14,6 +14,11 @@
 # The replay workers' pass, its control included, runs the AOT workers on the recording bodies:
 # their ledger lines have to show the recording bodies and the fallback covering every cycle.
 #
+# -L runs each guest's code from a runtime-built library (`build_aot_library`, loaded through
+# PICO_AOT_LIBRARY) instead of generating it into aot-generated/: the test is built once, against
+# the stub, and every guest's library is loaded into it. Libraries are cached in
+# target/aot-parity-libraries.
+#
 # -c builds the test with recorder-check: each step whose rows a recording block writes directly is
 # also closed by the shared writer's generic code, and a layout mismatch, or an instruction constant
 # that is not the program's at its pc, fails the run. It checks layout, not values; the record
@@ -29,22 +34,25 @@ set -euo pipefail
 GUESTS_ALL="fib ed25519 poseidon2 aggregator bls12381-fp sha2 sha3 tiny-keccak k256 bn254-fp bls12381-ws bn254-ws"
 
 usage() {
-  echo "usage: perf/aot/record_parity.sh [-w WORKERS] [-e ENGINE] [-c] GUEST... | all" >&2
+  echo "usage: perf/aot/record_parity.sh [-w WORKERS] [-e ENGINE] [-c] [-L] GUEST... | all" >&2
   echo "  GUEST    one of: $GUESTS_ALL (the ELF is perf/bench_data/rv64/<GUEST>-elf, but see elf_of)" >&2
   echo "  WORKERS  replay workers in the pipeline, every arm; default 4, or the core count if lower" >&2
   echo "  ENGINE   what the AOT replay workers run: aot, the recording bodies (the default and only one)" >&2
   echo "  -c       the checking build, every direct row checked as it is written" >&2
+  echo "  -L       each guest's code from a runtime-built library, not aot-generated/" >&2
   exit 2
 }
 
 workers=""
 engine=aot
 check=""
-while getopts "w:e:ch" opt; do
+library=""
+while getopts "w:e:cLh" opt; do
   case "$opt" in
     w) workers="$OPTARG" ;;
     e) engine="$OPTARG" ;;
     c) check=1 ;;
+    L) library=1 ;;
     *) usage ;;
   esac
 done
@@ -158,8 +166,37 @@ elf_of() {
   esac
 }
 
+if [ -n "$library" ]; then
+  echo "==> building build_aot_library"
+  (cd "$AOT_DIR" && cargo build --release -p aot-bench ${features[@]+"${features[@]}"} --bin build_aot_library)
+  aot_target=$(cd "$AOT_DIR" && cargo metadata --format-version 1 --no-deps \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  build_aot_library="$aot_target/release/build_aot_library"
+  library_cache="$aot_target/aot-parity-libraries"
+fi
+
+# A guest's library, built (or found) and loaded into the test built against the stub.
+run_guest_library() {
+  local guest=$1 elf start code path
+  elf=$(elf_of "$guest")
+  echo "==> $guest: building its library from $elf"
+  start=$(now)
+  path=$("$build_aot_library" "$elf" "$library_cache") || return $?
+  generate_s=$(since "$start")
+  size_kib=$(du -sk "$path" | cut -f1)
+  echo "==> $guest: comparing, on $path"
+  code=0
+  (
+    cd "$AOT_DIR"
+    if [ -n "$workers" ]; then export AOT_PARITY_WORKERS="$workers"; fi
+    PICO_AOT_LIBRARY="$path" cargo test --release -p aot-record-parity ${features[@]+"${features[@]}"} --test aot_against_interpreter -- --nocapture
+  ) || code=$?
+  return "$code"
+}
+
 run_guest() {
   local guest=$1 elf start code
+  [ -z "$library" ] || { run_guest_library "$guest"; return $?; }
   elf=$(elf_of "$guest")
 
   echo "==> $guest: generating from $elf"

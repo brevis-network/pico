@@ -1,7 +1,7 @@
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
 
-fn pad_to_be(val: &BigUint, len: usize) -> Vec<u8> {
+pub(super) fn pad_to_be(val: &BigUint, len: usize) -> Vec<u8> {
     let mut bytes = val.to_bytes_le();
     bytes.resize(len, 0);
     bytes.reverse();

@@ -24,6 +24,7 @@ use crate::{
             riscv_ecall::EcallChip,
             riscv_global::GlobalChip,
             riscv_memory::{
+                copy::{event::MemoryCopyEvent, MemoryCopyChip},
                 initialize_finalize::{
                     MemoryChipType::{self, Finalize, Initialize},
                     MemoryInitializeFinalizeChip,
@@ -135,6 +136,7 @@ define_chip_type!(
         (MemoryLocal, MemoryLocalChip),
         (MemoryReadWrite, MemoryReadWriteChip),
         (MemoryUnaligned, MemoryUnalignedChip),
+        (MemoryCopy, MemoryCopyChip),
         (DivRem, DivRemChip),
         (Mul, MulChip),
         (Lt, LtChip),
@@ -232,6 +234,8 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // The misaligned loads and stores: `air_id::MEM_UNALIGNED`, after the Ed25519
             // pair; like them it changes every convert VK.
             Self::MemoryUnaligned(Default::default()),
+            // MEMCPY and MEMSET, proven in the chunk: `air_id::MEM_COPY`, the last air.
+            Self::MemoryCopy(Default::default()),
             Self::DivRem(Default::default()),
             Self::Mul(Default::default()),
             Self::Lt(Default::default()),
@@ -353,20 +357,11 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // same reason.
             Self::Blake2bControl(Default::default()),
             Self::Blake2bRound(Default::default()),
+            // MEMCPY and MEMSET: host tracegen as well, appended last for the same reason.
+            Self::MemoryCopy(Default::default()),
         ]
         .map(MetaChip::<F, RiscvChipType<F>>::new)
         .into()
-    }
-
-    /// Get the heights of the preprocessed chips for a given program.
-    pub(crate) fn preprocessed_heights(program: &Program) -> Vec<(String, usize)> {
-        vec![
-            (
-                Self::Program(Default::default()).name(),
-                program.instructions.len(),
-            ),
-            (Self::Byte(Default::default()).name(), 1 << 17),
-        ]
     }
 
     /// Get the heights of the chips for a given execution record.
@@ -383,7 +378,7 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             .alu_ops(AluStream::Sub)
             .counts([Opcode::SUB, Opcode::SUBW]);
         let alu_len = |stream| record.alu_ops(stream).len();
-        vec![
+        let mut heights = vec![
             (Self::Cpu(Default::default()).name(), steps.len()),
             // NOTE: the Ecall chip is intentionally NOT listed here: the shape
             // specs carry no `Ecall` entry and `find_shape_from_allowed_heights` fails on
@@ -447,7 +442,18 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             // One row per cross-chunk event.
             (Self::Global(Default::default()).name(), num_global_events),
             (Self::SyscallRiscv(SyscallChip::riscv()).name(), syscalls),
-        ]
+        ];
+        // `MemoryCopy` is present only where the chunk runs a MEMCPY or MEMSET call: a chunk
+        // without one keeps the shape it had before the chip existed (`select_core_rung`).
+        let copy_rows: usize = record
+            .memory_copy_events
+            .iter()
+            .map(MemoryCopyEvent::rows)
+            .sum();
+        if copy_rows > 0 {
+            heights.push((Self::MemoryCopy(Default::default()).name(), copy_rows));
+        }
+        heights
     }
 
     pub(crate) fn get_memory_init_final_heights(record: &EmulationRecord) -> Vec<(String, usize)> {
@@ -510,111 +516,11 @@ impl<F: PrimeField32 + FieldSpecificPoseidon2Config> RiscvChipType<F> {
             Self::MemoryLocal(Default::default()),
             Self::MemoryReadWrite(Default::default()),
             Self::MemoryUnaligned(Default::default()),
+            Self::MemoryCopy(Default::default()),
             Self::Global(Default::default()),
             Self::SyscallRiscv(SyscallChip::riscv()),
         ]
         .map(MetaChip::new)
-        .into()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn get_all_riscv_chips_for_analyzer_2() -> Vec<MetaChip<F, Self>> {
-        [
-            Self::Cpu(Default::default()),
-            Self::Ecall(Default::default()),
-            Self::ShaCompress(Default::default()),
-            Self::ShaCompressControl(Default::default()),
-            Self::ShaExtendControl(Default::default()),
-            Self::Add(Default::default()),
-            Self::Addw(Default::default()),
-            Self::Sub(Default::default()),
-            Self::Subw(Default::default()),
-            Self::Bitwise(Default::default()),
-            Self::Mul(Default::default()),
-            Self::DivRem(Default::default()),
-            Self::SLL(Default::default()),
-            Self::SR(Default::default()),
-            Self::Lt(Default::default()),
-            Self::MemoryLocal(Default::default()),
-            Self::MemoryReadWrite(Default::default()),
-            Self::Global(Default::default()),
-            Self::SyscallRiscv(SyscallChip::riscv()),
-            Self::Program(Default::default()),
-            Self::Byte(Default::default()),
-            Self::MemoryInitialize(MemoryInitializeFinalizeChip::new(
-                MemoryChipType::Initialize,
-            )),
-            Self::MemoryFinalize(MemoryInitializeFinalizeChip::new(MemoryChipType::Finalize)),
-            Self::WsSecp256k1Add(Default::default()),
-            Self::WsSecp256r1Add(Default::default()),
-            Self::SyscallPrecompile(SyscallChip::precompile()),
-            Self::WsDoubleSecp256k1(Default::default()),
-            Self::WsDoubleSecp256r1(Default::default()),
-            Self::KeecakP(Default::default()),
-            Self::KeccakControl(Default::default()),
-            Self::FpBn254(Default::default()),
-        ]
-        .map(MetaChip::new)
-        .into()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn get_all_riscv_chips_for_analyzer() -> Vec<RiscvChipType<F>> {
-        [
-            Self::Program(Default::default()),
-            Self::Cpu(Default::default()),
-            Self::Ecall(Default::default()),
-            Self::ShaCompressControl(Default::default()),
-            Self::Ed25519Add(Default::default()),
-            Self::Ed25519Decompress(Default::default()),
-            Self::WsBn254Add(Default::default()),
-            Self::WsBls381Add(Default::default()),
-            Self::WsSecp256k1Add(Default::default()),
-            Self::WsSecp256r1Add(Default::default()),
-            Self::WsDecompressBls381(Default::default()),
-            Self::WsDecompressSecp256k1(Default::default()),
-            Self::WsDecompressSecp256r1(Default::default()),
-            Self::WsDoubleBn254(Default::default()),
-            Self::WsDoubleBls381(Default::default()),
-            Self::WsDoubleSecp256k1(Default::default()),
-            Self::WsDoubleSecp256r1(Default::default()),
-            Self::Bls381G2Add(Default::default()),
-            Self::Bls381G2Double(Default::default()),
-            Self::Blake2bControl(Default::default()),
-            Self::Blake2bRound(Default::default()),
-            Self::ShaExtendControl(Default::default()),
-            Self::MemoryInitialize(MemoryInitializeFinalizeChip::new(
-                MemoryChipType::Initialize,
-            )),
-            Self::MemoryFinalize(MemoryInitializeFinalizeChip::new(MemoryChipType::Finalize)),
-            Self::MemoryLocal(Default::default()),
-            Self::MemoryReadWrite(Default::default()),
-            Self::DivRem(Default::default()),
-            Self::Mul(Default::default()),
-            Self::Lt(Default::default()),
-            Self::SR(Default::default()),
-            Self::SLL(Default::default()),
-            Self::Add(Default::default()),
-            Self::Addw(Default::default()),
-            Self::Sub(Default::default()),
-            Self::Subw(Default::default()),
-            Self::Bitwise(Default::default()),
-            Self::KeecakP(Default::default()),
-            Self::KeccakControl(Default::default()),
-            Self::FpBn254(Default::default()),
-            Self::Fp2AddSubBn254(Default::default()),
-            Self::Fp2MulBn254(Default::default()),
-            Self::FpBls381(Default::default()),
-            Self::Fp2AddSubBls381(Default::default()),
-            Self::Fp2MulBls381(Default::default()),
-            Self::FpSecp256k1(Default::default()),
-            Self::U256Mul(Default::default()),
-            Self::Poseidon2P(Default::default()),
-            Self::SyscallRiscv(SyscallChip::riscv()),
-            Self::SyscallPrecompile(SyscallChip::precompile()),
-            Self::Global(Default::default()),
-            Self::Byte(Default::default()),
-        ]
         .into()
     }
 

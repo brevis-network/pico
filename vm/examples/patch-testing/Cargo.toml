@@ -29,13 +29,15 @@ categories = ["cryptography"]
 # The patched crates depend on `pico-patch-libs` from the public pico repo; redirect it at this
 # workspace's copy, as `perf/bench_apps/Cargo.toml` does.
 #
-# Cargo matches a patch by the repository URL, so it also reaches the deps that pin
-# `branch = "rv64"` (`bls12_381`, `substrate-bn`, `k256` and one `curve25519-dalek-ng`) once the
-# lock is resolved afresh: every crate here then builds against this workspace's copy.
+# Cargo matches a patch by the repository URL, so it reaches a dep whatever that dep names there:
+# the commit of dev that `bls12_381`, `substrate-bn`, `k256` and `p256` pin
+# (docs/patched-crates.md), the `branch = "rv64"` of one `curve25519-dalek-ng`, or the default
+# branch. Every crate here builds against this workspace's copy.
 #
-# Each app pins its fork by `rev`, with the branch it came from beside it. The branch sources
-# still in `Cargo.lock` are named by the forks' own manifests, and cargo refuses a patch that
-# points a git source at another revision of the same repository, so only the lock fixes those.
+# Each app pins its fork by `rev`, with the branch it came from beside it; the coprocessor app
+# alone keeps a branch, for `crypto-bigint`. The other branch sources in `Cargo.lock` are named by
+# the forks' own manifests, and cargo refuses a patch that points a git source at another revision
+# of the same repository, so only the lock fixes those.
 [patch."https://github.com/brevis-network/pico"]
 pico-patch-libs = { path = "../../../sdk/patch-libs" }
 

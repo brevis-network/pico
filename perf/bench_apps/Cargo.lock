@@ -952,21 +952,7 @@ dependencies = [
 [[package]]
 name = "bls12_381"
 version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?branch=patch-v1.0.1-rv64#f136b004f2eeb04d98bce3df70cd9c3624befcda"
-dependencies = [
- "cfg-if",
- "ff",
- "group",
- "pairing",
- "pico-patch-libs",
- "rand_core 0.6.4",
- "subtle",
-]
-
-[[package]]
-name = "bls12_381"
-version = "0.8.0"
-source = "git+https://github.com/brevis-network/bls12_381?rev=7cc32a581a69b044e2d02ae8b7c71937ba552837#7cc32a581a69b044e2d02ae8b7c71937ba552837"
+source = "git+https://github.com/brevis-network/bls12_381?rev=b334d9b565a643e7fffd199e88b6b0537a9094da#b334d9b565a643e7fffd199e88b6b0537a9094da"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
@@ -2162,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "k256"
 version = "0.13.4"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=d0c56392e728fd0df321820fb0cb495272d38673#d0c56392e728fd0df321820fb0cb495272d38673"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "cfg-if",
  "ecdsa 0.16.9 (git+https://github.com/brevis-network/signatures?branch=patch-v1.1.0-rv64)",
@@ -2197,9 +2183,9 @@ dependencies = [
 [[package]]
 name = "kzg-rs"
 version = "0.2.8"
-source = "git+https://github.com/brevis-network/kzg-rs.git?rev=9e49fbad5986c45bb23736923f33f7ab6281422b#9e49fbad5986c45bb23736923f33f7ab6281422b"
+source = "git+https://github.com/brevis-network/kzg-rs.git?rev=bc4d9bf41039b1d06d9816c35192dc115f1f0e99#bc4d9bf41039b1d06d9816c35192dc115f1f0e99"
 dependencies = [
- "bls12_381 0.8.0 (git+https://github.com/brevis-network/bls12_381?branch=patch-v1.0.1-rv64)",
+ "bls12_381",
  "ff",
  "hex",
  "serde_arrays",
@@ -2490,7 +2476,7 @@ checksum = "b15813163c1d831bf4a13c3610c05c0d03b39feb07f7e09fa234dac9b15aaf39"
 [[package]]
 name = "p256"
 version = "0.13.2"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "ecdsa 0.16.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "elliptic-curve",
@@ -2759,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "pico-patch-libs"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "bincode",
  "elliptic-curve",
@@ -2768,12 +2754,11 @@ dependencies = [
 
 [[package]]
 name = "pico-sdk"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "anyhow",
- "aurora-engine-modexp",
  "bincode",
- "bls12_381 0.8.0 (git+https://github.com/brevis-network/bls12_381?rev=7cc32a581a69b044e2d02ae8b7c71937ba552837)",
+ "bls12_381",
  "cfg-if",
  "getrandom 0.2.16",
  "getrandom 0.4.3",
@@ -2857,8 +2842,8 @@ dependencies = [
 
 [[package]]
 name = "primeorder"
-version = "0.13.1"
-source = "git+https://github.com/brevis-network/elliptic-curves?rev=94ffb195ad1d91a0d6678dfbc3432f83e25162b4#94ffb195ad1d91a0d6678dfbc3432f83e25162b4"
+version = "0.13.6"
+source = "git+https://github.com/brevis-network/elliptic-curves?rev=b6d45864527a8d4127c4af8fa4ae16e36f4d840d#b6d45864527a8d4127c4af8fa4ae16e36f4d840d"
 dependencies = [
  "elliptic-curve",
 ]
@@ -4160,7 +4145,7 @@ dependencies = [
 [[package]]
 name = "sha2"
 version = "0.10.9"
-source = "git+https://github.com/brevis-network/hashes.git?rev=b0144c6cffccf93c019089d8998a8889ea516e7b#b0144c6cffccf93c019089d8998a8889ea516e7b"
+source = "git+https://github.com/brevis-network/hashes.git?rev=fab87605a85bddf65229fdd414c5201367b583ff#fab87605a85bddf65229fdd414c5201367b583ff"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -4170,7 +4155,7 @@ dependencies = [
 [[package]]
 name = "sha3"
 version = "0.10.8"
-source = "git+https://github.com/brevis-network/hashes.git?rev=feaa4594f83704b797e8ec8eb476f2918da556b8#feaa4594f83704b797e8ec8eb476f2918da556b8"
+source = "git+https://github.com/brevis-network/hashes.git?rev=fab87605a85bddf65229fdd414c5201367b583ff#fab87605a85bddf65229fdd414c5201367b583ff"
 dependencies = [
  "digest 0.10.7",
  "keccak",
@@ -4300,7 +4285,7 @@ dependencies = [
 [[package]]
 name = "substrate-bn"
 version = "0.6.0"
-source = "git+https://github.com/brevis-network/bn?rev=1455d63953ba9f7231043c57c7077cee6a10dc89#1455d63953ba9f7231043c57c7077cee6a10dc89"
+source = "git+https://github.com/brevis-network/bn?rev=5a3f18adc7d599f4b1c37675a656f230a324bfec#5a3f18adc7d599f4b1c37675a656f230a324bfec"
 dependencies = [
  "bytemuck",
  "byteorder",

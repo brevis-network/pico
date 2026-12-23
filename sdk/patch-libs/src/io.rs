@@ -1,10 +1,7 @@
 #![allow(unused_unsafe)]
-use crate::{syscall_hint_len, syscall_hint_read, syscall_write};
+use crate::{sys_alloc_aligned, syscall_hint_len, syscall_hint_read_new, syscall_write};
 use serde::{de::DeserializeOwned, Serialize};
-use std::{
-    alloc::Layout,
-    io::{Result, Write},
-};
+use std::io::{Result, Write};
 
 /// The file descriptor for public values.
 pub const FD_PUBLIC_VALUES: u32 = 3;
@@ -36,6 +33,24 @@ pub const FD_BLS12_381_SQRT: u32 = 12;
 /// The file descriptor through which to access `hook_bls12_381_inverse`.
 pub const FD_BLS12_381_INVERSE: u32 = 13;
 
+/// The file descriptor through which to access `hook_fp2_inverse`.
+pub const FD_FP2_INV: u32 = 14;
+
+/// The file descriptor through which to access `hook_fp2_sqrt`.
+pub const FD_FP2_SQRT: u32 = 15;
+
+/// The file descriptor through which to access `hook_secp256k1_glv`.
+pub const FD_SECP256K1_GLV: u32 = 16;
+
+/// The file descriptor through which to access `hook_bn254_final_exp`.
+pub const FD_BN254_FINAL_EXP: u32 = 17;
+
+/// The file descriptor through which to access `hook_bls12_381_final_exp`.
+pub const FD_BLS12_381_FINAL_EXP: u32 = 18;
+
+/// The file descriptor through which to access `hook_bn254_g2_slopes`.
+pub const FD_BN254_G2_SLOPES: u32 = 19;
+
 /// A writer that writes to a file descriptor inside the zkVM.
 pub struct SyscallWriter {
     pub fd: u32,
@@ -63,6 +78,12 @@ pub struct ReadVecResult {
     pub capacity: usize,
 }
 
+/// The bytes a hint of `len` bytes lands in: `len` rounded up to whole dwords, or `None` when that
+/// does not fit. The length comes from the host, so it is not rounded with wrapping arithmetic.
+fn hint_capacity(len: usize) -> Option<usize> {
+    len.checked_next_multiple_of(8)
+}
+
 /// Read a buffer from the input stream.
 ///
 /// The buffer is read into uninitialized memory.
@@ -79,20 +100,24 @@ fn read_vec_raw() -> ReadVecResult {
         };
     }
 
-    // Round up to multiple of 8 for whole-word alignment.
-    let capacity = len.div_ceil(8) * 8;
+    // Whole dwords, since a hint lands a dword at a time.
+    let capacity = hint_capacity(len).expect("the hint is too long");
 
-    // Allocate a buffer of the required length that is 8 byte aligned.
-    let layout = Layout::from_size_align(capacity, 8).expect("vec is too large");
+    let ptr = if capacity == 0 {
+        // An empty hint lands nowhere, so it takes no memory: its pointer dangles, aligned, as an
+        // empty vector's does.
+        std::ptr::NonNull::<u64>::dangling().as_ptr().cast::<u8>()
+    } else {
+        // An 8-byte-aligned buffer of new memory: `HINT_READ` writes only into memory nothing has
+        // written, which a block the allocator hands out again was. `sys_alloc_aligned` sizes it
+        // as the SDK's allocator sizes a request of `capacity` bytes, so that the allocator takes
+        // it back when the vector is dropped.
+        unsafe { sys_alloc_aligned(capacity, 8) }
+    };
 
-    // SAFETY: The layout was made through the checked constructor.
-    let ptr = unsafe { std::alloc::alloc(layout) };
-
-    // Read the vec into uninitialized memory. The syscall assumes the memory is
-    // uninitialized, which is true because the bump allocator does not dealloc, so a new
-    // alloc is always fresh.
+    // Read the vec into the new memory, where the hint lands without a copy.
     unsafe {
-        syscall_hint_read(ptr, len);
+        syscall_hint_read_new(ptr, len);
     }
 
     // Return the result.
@@ -221,4 +246,26 @@ pub fn hint_slice(buf: &[u8]) {
 /// ```
 pub fn write(fd: u32, buf: &[u8]) {
     SyscallWriter { fd }.write_all(buf).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hint_capacity;
+
+    #[test]
+    fn a_hint_lands_in_whole_dwords() {
+        assert_eq!(hint_capacity(0), Some(0));
+        assert_eq!(hint_capacity(1), Some(8));
+        assert_eq!(hint_capacity(8), Some(8));
+        assert_eq!(hint_capacity(9), Some(16));
+        assert_eq!(hint_capacity(usize::MAX - 7), Some(usize::MAX - 7));
+    }
+
+    /// A length within seven of `usize::MAX` has no multiple of eight above it.
+    #[test]
+    fn a_length_that_cannot_be_rounded_up_is_refused() {
+        for len in usize::MAX - 6..usize::MAX {
+            assert_eq!(hint_capacity(len), None);
+        }
+    }
 }

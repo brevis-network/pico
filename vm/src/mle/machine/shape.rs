@@ -59,6 +59,9 @@ pub const MLE_RISCV_MAIN_LOG_HEIGHTS: &[(&str, usize)] = &[
     // One row per misaligned load or store. The chunk split caps a CPU chunk at this many; a
     // ladder row takes the smallest of `MLE_MEMORY_UNALIGNED_LOG_HEIGHTS` that holds its chunk's.
     ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+    // A control row and a row per destination dword for each MEMCPY / MEMSET call. The chunk
+    // split caps a CPU chunk at this many.
+    ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
     ("SyscallRiscv", 22),
     ("Ecall", 22),
     // Global carries every chunk kind, at one height in all three families.
@@ -136,6 +139,27 @@ pub const MLE_MEMORY_UNALIGNED_LOG_HEIGHTS: &[usize] = &[10, 16, 17, 18, 19];
 /// (`ChunkSplitConfig::misaligned_threshold`). Its 28 interactions a row add 28 x 2^19, 0.027 x
 /// 2^29, to a row's TI.
 pub const MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT: usize = 19;
+
+/// The most rows `MemoryCopy` has in a chunk: the chunk split closes a CPU chunk before a
+/// MEMCPY / MEMSET call could take it past this (`ChunkSplitConfig::memory_copy_threshold`). The
+/// reth guest's p99 blocks reach 2^21 a chunk under the clk and event arms alone, on 19 of 211
+/// chunks.
+pub const MLE_MEMORY_COPY_MAX_LOG_HEIGHT: usize = 20;
+
+/// The heights `MemoryCopy` takes in a core shape, smallest first. Unlike the canonical airs it is
+/// present only in a chunk that runs a MEMCPY or MEMSET call: a guest built before the SDK made
+/// those calls keeps its shapes, and a chunk that does takes its ladder row with `MemoryCopy` at the
+/// smallest of these heights that holds its rows.
+pub const MLE_MEMORY_COPY_LOG_HEIGHTS: &[usize] = &[10, 16, 17, 18, 19, 20];
+
+/// The smallest of [`MLE_MEMORY_COPY_LOG_HEIGHTS`] that holds `rows` `MemoryCopy` rows, or `None`
+/// past the largest, which the chunk split never lets a chunk reach.
+pub fn memory_copy_log_height(rows: usize) -> Option<usize> {
+    MLE_MEMORY_COPY_LOG_HEIGHTS
+        .iter()
+        .copied()
+        .find(|log| rows <= 1 << log)
+}
 
 /// The floor every present air pads to: `2^l_skip` rows, the smallest the MLE prover packs.
 pub const MLE_MIN_LOG_HEIGHT: usize = 4;
@@ -231,9 +255,9 @@ pub fn bucket_log_height(chip_name: &str, is_cpu_chunk: bool) -> usize {
 /// The core family's height ladder, fitted to the CPU chunks of the reth guest on the 80-block
 /// p99 corpus (3,047 chunks, probed 2026-11-13), every fourth block by number held out: 24
 /// classes by agglomerative clustering (a class is the componentwise maximum of its members)
-/// and nine envelope rows, which are no fitted class. Three of them come from a coarse 3-class
+/// and nine original envelope rows. Three of them come from a coarse 3-class
 /// clustering of the same chunks, with headroom on the cheap chips; the other six are wider
-/// still, for chunks beyond the corpus (row 30 holds a G1MSM chunk of block 26180455). No chip
+/// still, for chunks beyond the corpus (row 32 holds a G1MSM chunk of block 26180455). No chip
 /// sits below a floor in any row: Subw, Addw and DivRem stay at 2^10 or more, since a recent
 /// block can carry 2^7 Subw rows in one chunk where the corpus has none.
 /// The rows from [`MLE_CORE_FITTED_ROWS`] on were added after the fit, for chunks of EF guests
@@ -253,26 +277,28 @@ pub fn bucket_log_height(chip_name: &str, is_cpu_chunk: bool) -> usize {
 /// 2^29: at 2^29 the GKR size m goes from 29 to 30 and the leaf buffer no longer fits a card,
 /// so a row past it would be CPU-only (`core_ladder_rows_stay_under_the_gpu_line`).
 ///
-/// Under canonical presence a class is one whole height vector, hence one whitelist entry -- K
-/// is bounded by keygen time, not by the whitelist budget.
-///
 /// Byte is a fixed-height table, Program is machine-wide and Global proves at one fixed height,
 /// so all three are the same in every row.
 ///
-/// `MemoryUnaligned` is the one chip a row does not pin: its entry is the most the row holds, and
+/// A row caps `MemoryUnaligned` and `MemoryCopy`. For `MemoryUnaligned`,
 /// a chunk on the row takes the smallest of [`MLE_MEMORY_UNALIGNED_LOG_HEIGHTS`] that holds its
 /// misaligned accesses (`core_rungs`). The fit and the prices above are at 2^10, from guests that
-/// made none; every row takes 2^19 but row 32, already at 0.98 x 2^29, which stops at 2^18.
+/// made none; every row takes 2^19 but row 34, already at 0.98 x 2^29, which stops at 2^18.
+/// A chunk without memory copies omits `MemoryCopy`. Other chunks take the smallest fitting
+/// height in [`MLE_MEMORY_COPY_LOG_HEIGHTS`]. Rows 33 and 34 cap it below 2^20 so even their
+/// largest allowed combination of the two heights stays under the GPU line.
 ///
 /// The envelope rows sit at [`MLE_CORE_ENVELOPE_ROWS`]; sorted by price they land between the
 /// classes, so a chunk a class holds can still take an envelope row that is cheaper and also
-/// holds it. The fitting tools and the corpus are not part of this repository.
+/// holds it. Rows 27 and 29 precede their wider originals to reduce the global LogUp count.
+/// The fitting tools and the corpus are not part of this repository.
 pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
     // row 0: 21 fit-set chunks; 27 corpus chunks; 168 ms; TI 0.25 x 2^29
     &[
         ("Cpu", 22),
         ("MemoryReadWrite", 20),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 20),
         ("Sub", 15),
         ("LessThan", 19),
@@ -295,6 +321,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 22),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 16),
         ("LessThan", 20),
@@ -317,6 +344,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 19),
         ("LessThan", 21),
@@ -339,6 +367,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 16),
         ("LessThan", 20),
@@ -361,6 +390,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 22),
@@ -383,6 +413,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 21),
@@ -405,6 +436,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 18),
         ("LessThan", 21),
@@ -427,6 +459,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 19),
         ("LessThan", 21),
@@ -449,6 +482,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 21),
@@ -471,6 +505,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 21),
@@ -493,6 +528,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 20),
@@ -515,6 +551,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 16),
         ("LessThan", 20),
@@ -537,6 +574,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 21),
@@ -559,6 +597,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 19),
         ("LessThan", 21),
@@ -581,6 +620,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 20),
@@ -603,6 +643,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 21),
@@ -625,6 +666,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 18),
         ("LessThan", 21),
@@ -647,6 +689,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 21),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 22),
@@ -669,6 +712,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 18),
         ("LessThan", 21),
@@ -691,6 +735,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 21),
@@ -713,6 +758,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 18),
         ("LessThan", 21),
@@ -735,6 +781,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 19),
         ("LessThan", 21),
@@ -757,6 +804,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 21),
@@ -779,6 +827,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 21),
@@ -801,6 +850,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 21),
@@ -823,6 +873,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 18),
         ("LessThan", 22),
@@ -845,6 +896,7 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Cpu", 23),
         ("MemoryReadWrite", 23),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 17),
         ("LessThan", 20),
@@ -862,11 +914,35 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 27: envelope row for chunks beyond the corpus; 0 corpus chunks; 484 ms; TI 0.74 x 2^29
+    // row 27: row 28 with smaller MemoryLocal and SyscallRiscv tables for jumpdest_analysis.
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
+        ("Add", 22),
+        ("Sub", 20),
+        ("LessThan", 22),
+        ("Bitwise", 20),
+        ("ShiftLeft", 21),
+        ("ShiftRight", 21),
+        ("Mul", 19),
+        ("Addw", 19),
+        ("Subw", 15),
+        ("DivRem", 18),
+        ("SyscallRiscv", 10),
+        ("Ecall", 18),
+        ("MemoryLocal", 16),
+        ("Global", MLE_GLOBAL_LOG_HEIGHT),
+        ("Byte", 17),
+        ("Program", 20),
+    ],
+    // row 28: envelope row for chunks beyond the corpus; 0 corpus chunks; 484 ms; TI 0.74 x 2^29
+    &[
+        ("Cpu", 23),
+        ("MemoryReadWrite", 22),
+        ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 22),
@@ -884,11 +960,35 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 28: envelope row for chunks beyond the corpus; 0 corpus chunks; 526 ms; TI 0.80 x 2^29
+    // row 29: row 30 with smaller MemoryLocal and SyscallRiscv tables for jumpdest_analysis.
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 23),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
+        ("Add", 22),
+        ("Sub", 20),
+        ("LessThan", 21),
+        ("Bitwise", 21),
+        ("ShiftLeft", 20),
+        ("ShiftRight", 20),
+        ("Mul", 20),
+        ("Addw", 17),
+        ("Subw", 10),
+        ("DivRem", 14),
+        ("SyscallRiscv", 10),
+        ("Ecall", 18),
+        ("MemoryLocal", 16),
+        ("Global", MLE_GLOBAL_LOG_HEIGHT),
+        ("Byte", 17),
+        ("Program", 20),
+    ],
+    // row 30: envelope row for chunks beyond the corpus; 0 corpus chunks; 526 ms; TI 0.80 x 2^29
+    &[
+        ("Cpu", 23),
+        ("MemoryReadWrite", 23),
+        ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 21),
@@ -906,11 +1006,12 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 29: envelope row; 0 corpus chunks; 535 ms; TI 0.75 x 2^29
+    // row 31: envelope row; 0 corpus chunks; 535 ms; TI 0.75 x 2^29
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 23),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 21),
         ("Sub", 19),
         ("LessThan", 22),
@@ -928,11 +1029,12 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 30: envelope row for chunks beyond the corpus; 0 corpus chunks; 537 ms; TI 0.79 x 2^29
+    // row 32: envelope row for chunks beyond the corpus; 0 corpus chunks; 537 ms; TI 0.79 x 2^29
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 23),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 22),
@@ -950,11 +1052,12 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 31: envelope row; 0 corpus chunks; 551 ms; TI 0.96 x 2^29
+    // row 33: envelope row; 0 corpus chunks; 551 ms; TI 0.96 x 2^29
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", 18), // 2^19 would take the row past TI = 2^29
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 22),
@@ -972,11 +1075,12 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 32: envelope row for chunks beyond the corpus; 0 corpus chunks; 572 ms; TI 0.98 x 2^29
+    // row 34: envelope row for chunks beyond the corpus; 0 corpus chunks; 572 ms; TI 0.98 x 2^29
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", 18), // 2^19 would take the row past TI = 2^29
+        ("MemoryCopy", 16),      // 2^17 would take the row past TI = 2^29
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 22),
@@ -994,12 +1098,13 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 33 (added): row 27 with Bitwise at 2^22, for hash-table-heavy guests (EF ethrex);
+    // row 35 (added): row 28 with Bitwise at 2^22, for hash-table-heavy guests (EF ethrex);
     // TI under 2^29.
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 20),
         ("LessThan", 22),
@@ -1017,12 +1122,13 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
-    // row 34 (added): Addw at 2^21 and Subw at 2^19, for word-op heavy programs (byte-offset
+    // row 36 (added): Addw at 2^21 and Subw at 2^19, for word-op heavy programs (byte-offset
     // memcpy-style loops); TI under 2^29.
     &[
         ("Cpu", 23),
         ("MemoryReadWrite", 22),
         ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
         ("Add", 22),
         ("Sub", 19),
         ("LessThan", 21),
@@ -1040,16 +1146,41 @@ pub const MLE_CORE_LADDER: &[&[(&str, usize)]] = &[
         ("Byte", 17),
         ("Program", 20),
     ],
+    // row 37 (added): row 32 with Ecall at 2^19, for chunks whose MEMCPY / MEMSET calls take Ecall
+    // past 2^18 (three of 24004505's under the O6 SDK, which rows 33 and 34 cannot hold with
+    // MemoryCopy at 2^20); TI 0.80 x 2^29 before MemoryCopy.
+    &[
+        ("Cpu", 23),
+        ("MemoryReadWrite", 23),
+        ("MemoryUnaligned", MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT),
+        ("MemoryCopy", MLE_MEMORY_COPY_MAX_LOG_HEIGHT),
+        ("Add", 22),
+        ("Sub", 20),
+        ("LessThan", 22),
+        ("Bitwise", 21),
+        ("ShiftLeft", 20),
+        ("ShiftRight", 20),
+        ("Mul", 19),
+        ("Addw", 18),
+        ("Subw", 16),
+        ("DivRem", 16),
+        ("SyscallRiscv", 19),
+        ("Ecall", 19),
+        ("MemoryLocal", 19),
+        ("Global", MLE_GLOBAL_LOG_HEIGHT),
+        ("Byte", 17),
+        ("Program", 20),
+    ],
 ];
 
-/// The number of [`MLE_CORE_LADDER`] rows from the fit; the rows after them were added for chunks
+/// The number of [`MLE_CORE_LADDER`] rows covering the fit and its envelope rows; later rows cover chunks
 /// the fit never saw.
-pub const MLE_CORE_FITTED_ROWS: usize = 33;
+pub const MLE_CORE_FITTED_ROWS: usize = 35;
 
 /// The rows of [`MLE_CORE_LADDER`] that are envelope rows (three from the coarse 3-class
-/// clustering with headroom, six for chunks beyond the corpus) rather than fitted classes; the
+/// clustering with headroom, six for chunks beyond the corpus and two smaller variants) rather than fitted classes; the
 /// run log names them so a run's cost can be attributed to them.
-pub const MLE_CORE_ENVELOPE_ROWS: &[usize] = &[22, 23, 24, 27, 28, 29, 30, 31, 32];
+pub const MLE_CORE_ENVELOPE_ROWS: &[usize] = &[22, 23, 24, 27, 28, 29, 30, 31, 32, 33, 34];
 
 /// One precompile-family shape: the compute kind at a log height, its control sibling if it has
 /// one, and the companions the kind's event count drives. Byte and Program are pinned
@@ -1334,8 +1465,12 @@ pub fn mle_riscv_shapes() -> Vec<(String, Vec<(String, usize)>)> {
     let global = ("Global".to_string(), bucket_log_height("Global", false));
     let mut out = Vec::new();
 
-    for (i, unaligned, shape) in core_rungs() {
-        out.push((format!("core:class{i}:unaligned{unaligned}"), shape));
+    for (i, unaligned, copy, shape) in core_rungs() {
+        let label = match copy {
+            None => format!("core:class{i}:unaligned{unaligned}"),
+            Some(c) => format!("core:class{i}:unaligned{unaligned}:copy{c}"),
+        };
+        out.push((label, shape));
     }
     out.push((
         "core:catch-all".to_string(),
@@ -1653,6 +1788,10 @@ pub fn mle_natural_heights_from_counter(
         ("Ecall", ecalls),
     ]
     .into_iter()
+    // `MemoryCopy` is present only where the chunk runs a call (`select_core_rung`).
+    .chain(
+        (counter.num_memory_copy_rows > 0).then_some(("MemoryCopy", counter.num_memory_copy_rows)),
+    )
     .map(|(name, rows)| (name.to_string(), rows))
     .collect()
 }
@@ -1677,6 +1816,8 @@ pub fn select_core_rung(
     // the path if one of its classes ever turns out to be wrong, and it is what lets a gate
     // prove the catch-all: with the ladder in place no ordinary workload reaches it.
     let force_catch_all = std::env::var("MLE_FORCE_CATCH_ALL").is_ok_and(|v| v == "1");
+    // A row's `MemoryCopy` entry, like its `MemoryUnaligned` one, is the most it holds. A chunk
+    // without a MEMCPY / MEMSET call names no `MemoryCopy` rows, and its shape carries none.
     let dominates = |class: &[(&str, usize)]| {
         natural.iter().all(|(name, rows)| {
             class
@@ -1685,21 +1826,34 @@ pub fn select_core_rung(
                 .is_some_and(|(_, log)| *rows <= 1usize << *log)
         })
     };
+    let copy = match natural.get("MemoryCopy").copied().unwrap_or(0) {
+        0 => None,
+        rows => Some(memory_copy_log_height(rows)?),
+    };
     if !force_catch_all {
         // A row's `MemoryUnaligned` entry is the most it holds, so `dominates` finds the first
         // row that holds the chunk; the chunk then takes that row at the smallest height that
-        // holds its misaligned accesses, which is no costlier than any later row.
+        // holds its misaligned accesses and memory copies.
         let unaligned = natural.get("MemoryUnaligned").copied().unwrap_or(0);
         for (i, class) in MLE_CORE_LADDER.iter().enumerate() {
             if dominates(class) {
-                return Some((i, core_rung_shape(class, unaligned_log_height(unaligned))));
+                return Some((
+                    i,
+                    core_rung_shape(class, unaligned_log_height(unaligned), copy),
+                ));
             }
         }
     }
-    let catch_all: Vec<(String, usize)> = MLE_CORE_CANONICAL_PRESENCE
+    let mut catch_all: Vec<(String, usize)> = MLE_CORE_CANONICAL_PRESENCE
         .iter()
         .map(|n| (n.to_string(), bucket_log_height(n, true)))
         .collect();
+    if copy.is_some() {
+        catch_all.push((
+            "MemoryCopy".to_string(),
+            bucket_log_height("MemoryCopy", true),
+        ));
+    }
     let refs: Vec<(&str, usize)> = catch_all.iter().map(|(n, h)| (n.as_str(), *h)).collect();
     dominates(&refs).then_some((MLE_CORE_LADDER.len(), catch_all))
 }
@@ -1714,43 +1868,46 @@ pub fn unaligned_log_height(rows: usize) -> usize {
         .unwrap_or(MLE_MEMORY_UNALIGNED_MAX_LOG_HEIGHT)
 }
 
-/// `class` with `MemoryUnaligned` at 2^`unaligned`.
-fn core_rung_shape(class: &[(&str, usize)], unaligned: usize) -> Vec<(String, usize)> {
+/// `class` with `MemoryUnaligned` at 2^`unaligned`, and `MemoryCopy` at 2^`copy` or absent.
+fn core_rung_shape(
+    class: &[(&str, usize)],
+    unaligned: usize,
+    copy: Option<usize>,
+) -> Vec<(String, usize)> {
     class
         .iter()
-        .map(|(n, h)| {
-            let h = if *n == "MemoryUnaligned" {
-                unaligned
-            } else {
-                *h
-            };
-            (n.to_string(), h)
+        .filter_map(|(n, h)| match *n {
+            "MemoryUnaligned" => Some((n.to_string(), unaligned)),
+            "MemoryCopy" => copy.map(|c| (n.to_string(), c)),
+            _ => Some((n.to_string(), *h)),
         })
         .collect()
 }
 
-/// A core shape a ladder row proves under: `(row, MemoryUnaligned log height, shape)`.
-pub type CoreRung = (usize, usize, Vec<(String, usize)>);
+/// A core shape a ladder row proves under: (row, MemoryUnaligned log height, optional MemoryCopy
+/// log height, shape).
+pub type CoreRung = (usize, usize, Option<usize>, Vec<(String, usize)>);
 
-/// Every [`CoreRung`]: each row once per height of [`MLE_MEMORY_UNALIGNED_LOG_HEIGHTS`] up to its
-/// own entry, in ladder order and smallest height first.
+/// Enumerate each row at every allowed unaligned height, with MemoryCopy absent or at any of its
+/// allowed heights up to the row's cap.
 pub fn core_rungs() -> Vec<CoreRung> {
-    MLE_CORE_LADDER
-        .iter()
-        .enumerate()
-        .flat_map(|(i, class)| {
-            let most = class
-                .iter()
-                .find(|(n, _)| *n == "MemoryUnaligned")
-                .map(|(_, h)| *h)
-                .expect("every ladder row names MemoryUnaligned");
-            MLE_MEMORY_UNALIGNED_LOG_HEIGHTS
+    let mut out = Vec::new();
+    for (i, &class) in MLE_CORE_LADDER.iter().enumerate() {
+        let cap = |name: &str| class.iter().find(|(n, _)| *n == name).unwrap().1;
+        for &ua in MLE_MEMORY_UNALIGNED_LOG_HEIGHTS
+            .iter()
+            .filter(|h| **h <= cap("MemoryUnaligned"))
+        {
+            let copies = MLE_MEMORY_COPY_LOG_HEIGHTS
                 .iter()
                 .copied()
-                .filter(move |log| *log <= most)
-                .map(move |log| (i, log, core_rung_shape(class, log)))
-        })
-        .collect()
+                .take_while(|&h| h <= cap("MemoryCopy"));
+            for copy in std::iter::once(None).chain(copies.map(Some)) {
+                out.push((i, ua, copy, core_rung_shape(class, ua, copy)));
+            }
+        }
+    }
+    out
 }
 
 /// Whether a core shape is the catch-all row: every air at its `MLE_RISCV_MAIN_LOG_HEIGHTS`
@@ -1975,8 +2132,8 @@ pub fn with_mle_preprocessed_shape(program: Arc<Program>) -> Arc<Program> {
 /// role rather than closest-fit matching: role selection is data-independent, which pins the
 /// child-shape base to exactly {C0, C1, C2, G, B} and keeps the whitelist's shape product at 50
 /// combine entries (the ordered pairs at both completeness flags). (FRI's closest-fit over a
-/// multi-shape allowed set is data-dependent, so its
-/// whole cartesian product must be preregistered — see `get_all_shape_combinations`.)
+/// multi-shape allowed set was data-dependent, so its whole cartesian product had to be
+/// preregistered.)
 /// The root is NOT a tier: it is just the last combine round with `is_complete = true`,
 /// exactly as in the FRI path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2015,15 +2172,8 @@ pub enum RecursionTier {
 /// the nearest row above it and the combine machine learns one child layout per row
 /// (`preregister_standard_shapes`).
 ///
-/// Of the 4,737 whitelist shapes, row 0 (W 21) holds 4,155: 90 core shapes (classes 0 to 13 at
-/// every `MemoryUnaligned` height, classes 14 to 20 at the lower ones), the 399 memory shapes and
-/// every precompile shape but keccak's, the two BLS12-381 G2 kinds' and 47 of
-/// Bls12381DoubleAssign's; row 1 (W 35) 381: 55 core shapes (classes 14 to 20 at the higher
-/// `MemoryUnaligned` heights, 21 to 27 and core row 34 at all), the 279 keccak shapes and those
-/// 47; row 2 (W 68) the 201 left, core classes 28 to 32, core row 33, the catch-all and the 171 G2
-/// shapes, which set its ExtAlu and MleOpen heights. A class moves up a row at a higher
-/// `MemoryUnaligned` height on the convert program's `Poseidon2Packed` table, which the taller
-/// trace lengthens past row 0's 2^17 (class 19 from 2^17 to 2^18 at 2^16 misaligned rows). Row 2
+/// A higher MemoryUnaligned or MemoryCopy height can lengthen the convert program's
+/// Poseidon2Packed table and move the shape to a higher convert row. Row 2
 /// sits over row 1 on every chip (`convert_ladder_rows_close_under_the_last`). Of the 4,713
 /// chunks of the 80-block p99 corpus (built without misaligned accesses, so all at 2^10) 4,256
 /// take row 0, 457 row 1 and none row 2, and the padding costs 2.3% over the natural heights. The
@@ -2302,7 +2452,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(seen, 55, "the machine's air list changed size");
+        assert_eq!(seen, 56, "the machine's air list changed size");
     }
 
     /// The three kinds the split sizes by the hardware-tier threshold rather than by cells: their
@@ -2390,19 +2540,20 @@ mod tests {
     }
 
     /// Every ladder class must sit under the catch-all componentwise, or the catch-all stops
-    /// being the last rung, and must carry exactly the core family -- a class that named a chip
-    /// the family does not have, or missed one, would not be a whole height vector.
+    /// being the last rung, and must carry exactly the core family and the most `MemoryCopy`
+    /// rows it holds -- a class that named a chip the family does not have, or missed one, would
+    /// not be a whole height vector.
     #[test]
     fn core_ladder_classes_sit_under_the_catch_all() {
         assert!(!MLE_CORE_LADDER.is_empty(), "the core ladder is empty");
         for (i, class) in MLE_CORE_LADDER.iter().enumerate() {
             let names: Vec<&str> = class.iter().map(|(n, _)| *n).collect();
-            for member in MLE_CORE_CANONICAL_PRESENCE {
+            for member in MLE_CORE_CANONICAL_PRESENCE.iter().chain(&["MemoryCopy"]) {
                 assert!(names.contains(member), "class {i} is missing {member}");
             }
             assert_eq!(
                 names.len(),
-                MLE_CORE_CANONICAL_PRESENCE.len(),
+                MLE_CORE_CANONICAL_PRESENCE.len() + 1,
                 "class {i} carries chips outside the core family"
             );
             for (name, log) in class.iter() {
@@ -2661,7 +2812,7 @@ mod tests {
     /// shipped-artifact test derives the same count from the config and holds the artifact to it.
     #[test]
     fn the_whitelist_shape_count_is_pinned() {
-        assert_eq!(mle_riscv_shapes().len(), 4_737, "riscv whitelist shapes");
+        assert_eq!(mle_riscv_shapes().len(), 5_860, "riscv whitelist shapes");
     }
 
     /// A core chunk takes its ladder row at the smallest `MemoryUnaligned` height that holds its
@@ -2740,7 +2891,7 @@ mod tests {
         );
     }
 
-    /// Every ladder row has to prove on a card at each `MemoryUnaligned` height it takes: TI =
+    /// Every ladder row has to prove on a card at each unaligned and optional copy height: TI =
     /// sum(interactions x height) over the row's chips must stay under 2^29, where the GKR size m
     /// goes from 29 to 30 and the leaf buffer outgrows the card. The interaction counts come off
     /// a real keygen, so a chip that gains an interaction moves the rows here rather than at
@@ -2782,16 +2933,17 @@ mod tests {
                 })
                 .sum()
         };
-        for (r, unaligned, row) in core_rungs() {
+        for (r, unaligned, copy, row) in core_rungs() {
             let ti = ti(&row);
             eprintln!(
-                "core ladder row {r}, MemoryUnaligned 2^{unaligned}: TI {:.4} x 2^29",
+                "core ladder row {r}, MemoryUnaligned 2^{unaligned}, MemoryCopy {copy:?}: TI {:.4} \
+                 x 2^29",
                 ti as f64 / (1u64 << 29) as f64
             );
             assert!(
                 ti < 1 << 29,
-                "core ladder row {r} with MemoryUnaligned at 2^{unaligned}: TI = {ti} = {:.3} x \
-                 2^29 crosses the GPU line",
+                "core ladder row {r} with MemoryUnaligned at 2^{unaligned}, MemoryCopy {copy:?}: \
+                 TI = {ti} = {:.3} x 2^29 crosses the GPU line",
                 ti as f64 / (1u64 << 29) as f64
             );
         }
@@ -2807,13 +2959,66 @@ mod tests {
             else {
                 continue;
             };
-            let ti = ti(&core_rung_shape(class, next));
+            let ti = ti(&core_rung_shape(class, next, None));
             assert!(
                 ti >= 1 << 29,
                 "core ladder row {r} stops at MemoryUnaligned 2^{most}, but 2^{next} keeps it at \
                  {:.3} x 2^29",
                 ti as f64 / (1u64 << 29) as f64
             );
+        }
+        // Likewise `MemoryCopy`: a row stops below the top height only where the next one, at
+        // the row's own `MemoryUnaligned` entry, would cross the line.
+        for (r, class) in MLE_CORE_LADDER.iter().enumerate() {
+            let entry = |name: &str| class.iter().find(|(n, _)| *n == name).unwrap().1;
+            let (ua, most) = (entry("MemoryUnaligned"), entry("MemoryCopy"));
+            let Some(&next) = MLE_MEMORY_COPY_LOG_HEIGHTS.iter().find(|log| **log > most) else {
+                continue;
+            };
+            let ti = ti(&core_rung_shape(class, ua, Some(next)));
+            assert!(
+                ti >= 1 << 29,
+                "core ladder row {r} stops at MemoryCopy 2^{most}, but 2^{next} keeps it at \
+                 {:.3} x 2^29",
+                ti as f64 / (1u64 << 29) as f64
+            );
+        }
+    }
+
+    #[test]
+    fn jumpdest_chunks_take_the_smaller_row_up_to_each_sender_limit() {
+        let whitelist = whitelist_shapes();
+        for row in [27, 29] {
+            let mut heights: BTreeMap<String, usize> = MLE_CORE_LADDER[row]
+                .iter()
+                .map(|&(name, log)| (name.to_owned(), 1 << log))
+                .collect();
+            for copies in [None, Some(1), Some((1 << 16) + 1), Some(1 << 20)] {
+                if let Some(rows) = copies {
+                    heights.insert("MemoryCopy".into(), rows);
+                } else {
+                    heights.remove("MemoryCopy");
+                }
+                let check = |natural: &BTreeMap<String, usize>, expected_row| {
+                    let (rung, mut shape) = select_core_rung(natural).unwrap();
+                    assert_eq!(rung, expected_row);
+                    assert_eq!(
+                        shape
+                            .iter()
+                            .find(|(n, _)| n == "MemoryCopy")
+                            .map(|(_, h)| *h),
+                        copies.and_then(memory_copy_log_height),
+                    );
+                    shape.sort();
+                    assert!(whitelist.contains(&shape));
+                };
+                check(&heights, row);
+                for sender in ["MemoryLocal", "SyscallRiscv"] {
+                    let mut over = heights.clone();
+                    *over.get_mut(sender).unwrap() += 1;
+                    check(&over, row + 1);
+                }
+            }
         }
     }
 

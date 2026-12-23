@@ -32,12 +32,11 @@ sha2 = { version = "0.10.8", features = ["compress"] }
 coprocessor-sdk = { git = "https://github.com/brevis-network/Pico-zkCoprocessor", rev = "0c5a781fd0bc73f2706748a04d4cccf167a19654", optional = true }
 # The `zkvm_*` accelerators (`zkvm_accelerators`). The curve crates are Pico's patched forks, the
 # ones rsp uses: inside the zkVM they reach the curve and field syscalls.
-aurora-engine-modexp = { version = "1.2.0", default-features = false }
-bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "7cc32a581a69b044e2d02ae8b7c71937ba552837", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] } # patch-v1.0.1-rv64
-k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "d0c56392e728fd0df321820fb0cb495272d38673", default-features = false, features = ["ecdsa", "alloc"] } # k256-0.13.4-rv64
-p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "94ffb195ad1d91a0d6678dfbc3432f83e25162b4", default-features = false, features = ["ecdsa", "alloc"] } # p256-0.13.2-rv64
+bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9b565a643e7fffd199e88b6b0537a9094da", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] } # pico branch
+k256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "b6d45864527a8d4127c4af8fa4ae16e36f4d840d", default-features = false, features = ["ecdsa", "alloc"] } # pico branch
+p256 = { git = "https://github.com/brevis-network/elliptic-curves", rev = "b6d45864527a8d4127c4af8fa4ae16e36f4d840d", default-features = false, features = ["ecdsa", "alloc"] } # pico branch
 ripemd = { version = "0.1.3", default-features = false }
-substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "1455d63953ba9f7231043c57c7077cee6a10dc89" } # patch-v1.0.2-rv64
+substrate-bn = { git = "https://github.com/brevis-network/bn", rev = "5a3f18adc7d599f4b1c37675a656f230a324bfec" } # pico branch
 hex.workspace = true
 serde_json.workspace = true
 # `init_logger`, a host program's: behind `logger` so a guest that turns it off locks none of it.
@@ -53,9 +52,16 @@ pico-vm = { path = "../../vm", default-features = false, features = ["rayon", "s
 # The Keccak permutation the accelerators run on the host, where there is no syscall.
 keccak = "0.1.5"
 
+[build-dependencies]
+# The build script prepares the KZG point evaluation's G2 points (`build.rs`). The same commit as
+# the dependency above.
+bls12_381 = { git = "https://github.com/brevis-network/bls12_381", rev = "b334d9b565a643e7fffd199e88b6b0537a9094da", default-features = false, features = ["groups", "pairings", "alloc"] } # pico branch
+
 [dev-dependencies]
 # The host values the SDK's constants are checked against.
 pico-vm = { path = "../../vm", default-features = false, features = ["rayon", "strict"] }
+# revm's modexp, which `zkvm_modexp` is checked against.
+aurora-engine-modexp = { version = "1.2.0", default-features = false }
 
 [features]
 default = ["logger"]

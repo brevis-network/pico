@@ -13,6 +13,7 @@ pub mod double;
 
 use crate::chips::gadgets::{
     curves::weierstrass::bls381::Bls381BaseField,
+    field::utils::inverse_mod_prime,
     utils::{field_params::FieldParameters, polynomial::Polynomial},
 };
 use num::{BigUint, Zero};
@@ -55,7 +56,7 @@ fn fp2_div(n: &Fp2, d: &Fp2) -> Option<Fp2> {
     if norm.is_zero() {
         return None;
     }
-    let norm_inv = norm.modpow(&(&p - 2u32), &p);
+    let norm_inv = inverse_mod_prime(&norm, &p);
     let conj = [d[0].clone(), sub(&BigUint::zero(), &d[1])];
     let inv = [&conj[0] * &norm_inv % &p, &conj[1] * &norm_inv % &p];
     Some(fp2_mul(n, &inv))
