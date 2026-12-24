@@ -62,7 +62,16 @@ jobs:
           nproc && free -g
           cargo test --release -p pico-prover -- --test-threads=1 --skip tests::chunks:: \
             --skip tests::chain:: --skip tests::precompiles:: --skip tests::act4:: \
-            --skip tests::evm::a_wrap_proof_gives_the_program_id_and_the_bundle_the_circuits_public_inputs
+            --skip tests::evm::a_wrap_proof_gives_the_program_id_and_the_bundle_the_circuits_public_inputs \
+            --skip tests::deferred::a_run_with_sub_proofs_proves_and_a_run_without_them_follows
+      - name: Prove a run with sub-proofs and then one without
+        run: |
+          # This test retains both runs' keys. Use a fresh process so memory retained by the
+          # other host prover tests cannot push the runner over its limit.
+          set -o pipefail
+          cargo test --release -p pico-prover -- --test-threads=1 --exact \
+            tests::deferred::a_run_with_sub_proofs_proves_and_a_run_without_them_follows | tee deferred-test.log
+          grep -qE "test result: ok\. 1 passed" deferred-test.log
       - name: The commit tail stays in one chunk
         run: |
           # The two `chunks` tests that only emulate: they guard the emulator's commit-tail hold.

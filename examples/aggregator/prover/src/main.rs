@@ -15,9 +15,10 @@
 //! 3. prove one deferred node per sub-proof, chained in the order the guest claimed them;
 //! 4. convert and combine the aggregator's chunks behind those nodes into one root, and verify it.
 //!
-//! The SDK (`pico-prover`) has no entry point for deferred proofs, so this drives the machines in
-//! `pico-vm` directly. It runs in dev mode (no whitelist) and verifies only in this process: a
-//! combine root verifies in another process only against the whitelist.
+//! This drives the machines in `pico-vm` directly, to show how the tree is built. The SDK
+//! (`pico-prover`) proves the same run from the sub-proofs alone, with
+//! `Prover::prove_to_with_sub_proofs`. The example runs in dev mode (no whitelist) and verifies
+//! only in this process: a combine root verifies in another process only against the whitelist.
 
 mod tree;
 

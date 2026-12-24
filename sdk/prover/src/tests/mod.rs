@@ -15,6 +15,7 @@ mod committed;
 mod compress;
 mod coprocessor;
 mod cost;
+mod deferred;
 mod emulation_abort;
 mod environment;
 #[cfg(feature = "multi-field-transcript")]

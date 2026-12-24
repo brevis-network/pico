@@ -188,6 +188,12 @@ jobs:
           # fails here, not at a prover's first lookup; an AIR change is caught by the constraint
           # parity step above.
           cargo test --release -p pico-vm --lib mle::machine::vk_map::tests::the_shipped_artifact_matches_this_binary
+      - name: Apex verifier checks for roots and compress proofs
+        run: |
+          # The SDK also uses these checks when it verifies a root of another program.
+          set -o pipefail
+          cargo test --release -p pico-vm --lib -- mle::machine::apex:: | tee apex-test.log
+          grep -qE "test result: ok\. [1-9][0-9]* passed" apex-test.log
       - name: Stage ledger, span recorder and golden heights
         run: |
           # The recording code is behind `stage-ledger`, which no other step turns on, so its tests

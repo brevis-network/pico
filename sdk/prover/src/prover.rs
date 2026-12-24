@@ -38,6 +38,7 @@ use pico_vm::{
         combine::CombineMachine,
         compress::CompressMachine,
         convert::{ConvertMachine, ProofWithVk},
+        deferred::{chain_digest, DeferredMachine},
         exe::RiscvVmVk,
         global_logup_nodes::GlobalLogUpNodeMachine,
         recursion::extract_recursion_vk_layout,
@@ -59,7 +60,7 @@ use crate::{
     artifact::{LoadedPayload, ProofArtifact},
     binding,
     cost::{CostEstimate, RowTally},
-    error::ProveError,
+    error::{ClaimMismatch, ProveError, SubProofRefusal},
     phase::Phase,
     proof::{digest_words, Payload, Proof},
     pure::{elf_sha256, PureOptions},
@@ -92,15 +93,15 @@ pub(crate) const DEFAULT_MAX_EMULATION_WORKERS: usize = 16;
 /// Recursion keys a machine keeps between proves at natural heights. A layout there follows each
 /// chunk's per-AIR heights, so new inputs bring new keys and an unbounded cache grows with every
 /// distinct input a long-lived prover serves. Convert keys past the bound go least recently used
-/// first; combine, compress and embed keys past it are dropped all at once.
+/// first; combine, compress, embed and deferred-node keys past it are dropped all at once.
 ///
 /// In whitelist mode convert keys take [`MAX_RETAINED_WHITELIST_CONVERT_KEYS`], combine node keys
 /// are kept (they are among the [`CombineMachine::standard_node_count`] standard nodes, each
 /// keygened the first time a tree needs it, about 0.27 GiB of host memory per node key), the
 /// global LogUp's node keys are kept too (at most a group node per group size and an image node
 /// per image tier, in either mode), and
-/// compress and embed keep this bound (in whitelist mode compress has one key, the whitelist's
-/// compress leaf).
+/// compress, embed and the deferred nodes keep this bound (in whitelist mode compress has one
+/// key, the whitelist's compress leaf, and the deferred nodes one, the whitelist's deferred leaf).
 const MAX_RETAINED_KEYS: usize = 16;
 
 /// Convert keys a whitelist-mode prover keeps between proves, least recently used dropped first.
@@ -816,6 +817,9 @@ impl ProverBuilder {
             )
         });
 
+        #[cfg(any(feature = "cuda", test))]
+        let claim_site = binding::has_claim_site(&program);
+
         // Last, because it is the one step with an effect that outlives this builder.
         let aot_registration = self.register_aot()?;
 
@@ -838,11 +842,16 @@ impl ProverBuilder {
             program_identity,
             convert: None,
             global_logup_nodes: None,
+            deferred: None,
             combine,
             apex,
             compress: None,
             #[cfg(test)]
             earlier: None,
+            #[cfg(test)]
+            runs_proved: 0,
+            #[cfg(any(feature = "cuda", test))]
+            claim_site,
             #[cfg(feature = "cuda")]
             gpu_compress: None,
             #[cfg(feature = "multi-field-transcript")]
@@ -1399,6 +1408,10 @@ pub struct Prover {
     /// The prover of the global LogUp's nodes, which lead the tree; built on the first prove
     /// that reaches [`Phase::Combine`].
     global_logup_nodes: Option<GlobalLogUpNodeMachine>,
+    /// The prover of the deferred nodes, one per sub-proof of a run that has any
+    /// ([`Self::prove_to_with_sub_proofs`]); built on the first such run. It proves on the host in
+    /// every build.
+    deferred: Option<DeferredMachine>,
     combine: CombineMachine,
     /// The whitelist verifier, built with the map rather than per call. `None` without a
     /// whitelist, where [`Self::verify_artifact`] falls back to the machine that keygen'd.
@@ -1424,6 +1437,13 @@ pub struct Prover {
     /// keeps its RISC-V proof here, and one that goes past Combine its combine root.
     #[cfg(test)]
     earlier: Option<Vec<Proof>>,
+    /// Tests only ([`Self::runs_proved`]): how many runs reached [`Self::prove_records`].
+    #[cfg(test)]
+    runs_proved: usize,
+    /// Whether the program can make a claim through `pico-sdk` ([`binding::has_claim_site`]):
+    /// what [`Self::refuse_unbacked_claims`] emulates a run first for.
+    #[cfg(any(feature = "cuda", test))]
+    claim_site: bool,
 }
 
 impl std::fmt::Debug for Prover {
@@ -1449,6 +1469,14 @@ impl Prover {
     /// Keygen for `elf` with options.
     pub fn builder(elf: &[u8]) -> ProverBuilder {
         ProverBuilder::new(elf)
+    }
+
+    /// Tests only: how many runs this prover started to prove on the host, whatever came of them.
+    /// A run refused before proving is not among them. A `cuda` build's GPU pipeline is not
+    /// counted.
+    #[cfg(test)]
+    pub(crate) fn runs_proved(&self) -> usize {
+        self.runs_proved
     }
 
     /// Tests only: whether the GPU pipeline's card 0 proves on this prover's riscv machine.
@@ -1616,8 +1644,9 @@ impl Prover {
     }
 
     /// Prove to [`Phase::Combine`]: a single complete root proof over the whole execution, which a
-    /// deferred-proof node verifies (`docs/deferred.md`). [`Self::prove_to`] goes on along the
-    /// chain (compress, embed, wrap).
+    /// deferred-proof node verifies (`docs/deferred.md`), so it is what another program's run
+    /// takes as a sub-proof ([`Self::prove_to_with_sub_proofs`]). [`Self::prove_to`] goes on along
+    /// the chain (compress, embed, wrap).
     pub fn prove(&mut self, stdin: Stdin) -> Result<Proof, ProveError> {
         self.prove_to(stdin, Phase::Combine)
     }
@@ -1636,8 +1665,20 @@ impl Prover {
         stdin: Stdin,
         phase: Phase,
     ) -> Result<Vec<Proof>, ProveError> {
+        self.prove_to_with_sub_proofs_keeping_earlier(stdin, phase, NO_SUB_PROOFS)
+    }
+
+    /// Tests only: [`Self::prove_to_keeping_earlier`] for a run with sub-proofs
+    /// ([`Self::prove_to_with_sub_proofs`]).
+    #[cfg(test)]
+    pub(crate) fn prove_to_with_sub_proofs_keeping_earlier<'a>(
+        &mut self,
+        stdin: Stdin,
+        phase: Phase,
+        sub_proofs: impl IntoIterator<Item = &'a Proof>,
+    ) -> Result<Vec<Proof>, ProveError> {
         self.earlier = Some(Vec::new());
-        let proved = self.prove_to(stdin, phase);
+        let proved = self.prove_to_with_sub_proofs(stdin, phase, sub_proofs);
         let earlier = self.earlier.take().expect("set above");
         let last = proved?;
         // `prove_to` puts the run's count on the proof it returns.
@@ -1682,22 +1723,125 @@ impl Prover {
     /// A [`Phase::Wrap`] proof made with `verify_keys(false)` is not accepted by the on-chain
     /// verifier: the wrap circuit bakes in the whitelist root only when there is one, so without it
     /// the circuit, and therefore its Groth16 key, is a different one.
+    ///
+    /// A guest that claims sub-proofs (`verify_pico_proof`) is proved with
+    /// [`Self::prove_to_with_sub_proofs`]. Here, to [`Phase::Combine`] or past it, it is refused
+    /// with [`ProveError::SubProofsMissing`] once it has been emulated, before anything is
+    /// proved; below [`Phase::Combine`] nothing checks a claim, and the run proves as any other.
+    ///
+    /// A `cuda` build's GPU pipeline emulates while it proves, and a root it does not accept
+    /// leaves the process unable to prove on the GPU until it restarts
+    /// (`ProveError::GpuPoisoned`). So a guest whose program holds `pico-sdk`'s
+    /// `verify_pico_proof` call is emulated once before the pipeline starts, and refused with
+    /// the same [`ProveError::SubProofsMissing`]. The call is recognised by the instruction
+    /// that loads its syscall number, so the cost is one more emulation for a run of any guest
+    /// whose program has that instruction, and none for a program without it. That emulation is
+    /// the host path's, as [`Self::execute_chunked`]'s is: on a host of less than 500 GB, when
+    /// it is the first of the process, the emulator's memory pool is built for its worker count
+    /// and not at the smaller size such a host otherwise starts with, and keeps that size. A
+    /// guest that makes the ecall with code of its own is not recognised; its run still fails
+    /// in the pipeline, and poisons the process.
     pub fn prove_to(&mut self, stdin: Stdin, phase: Phase) -> Result<Proof, ProveError> {
+        self.prove_to_with_sub_proofs(stdin, phase, NO_SUB_PROOFS)
+    }
+
+    /// [`Self::prove_to`] for a guest that claims sub-proofs: with
+    /// `verify_pico_proof(vk_digest, pv_digest)` it says that the program `vk_digest` committed
+    /// bytes whose SHA-256 is `pv_digest`, and `sub_proofs` are the proofs that back its claims,
+    /// one per call, in the order of the calls (`docs/deferred.md`): a `&Vec<Proof>` or a slice,
+    /// or an array of references where one proof backs several claims. The tree then holds one
+    /// deferred node per sub-proof, which verifies it, and the returned proof is the one
+    /// [`Self::prove_to`] returns for a guest that claims nothing: the same kind of root, under the
+    /// same keys, for the same verifiers.
+    ///
+    /// `phase` is [`Phase::Combine`] or a later one: the nodes are children of the combine tree,
+    /// so a proof that stops before it would check no claim.
+    ///
+    /// With no sub-proof the call is [`Self::prove_to`], which is this call with an empty list:
+    /// any phase, a guest that claims refused with [`ProveError::SubProofsMissing`] (not with
+    /// [`ClaimMismatch::MissingSubProof`], which is for a run given some), and in a `cuda` build
+    /// the GPU pipeline where `prove_to` takes it.
+    ///
+    /// **A sub-proof** is a complete combine root, a [`Phase::Combine`] proof: what
+    /// [`Self::prove`] returns, on the prover of the sub-program, or what
+    /// [`Self::verify_sub_proof`] returns for one kept in a file. It must have been proved in this
+    /// prover's mode and, in whitelist mode, under this prover's whitelist root, and its deferred
+    /// digest must be zero: deferring goes one level only. Anything else is refused with
+    /// [`ProveError::SubProofRefused`] before the guest is emulated. A zero digest is what a
+    /// sub-program without claims carries, and also one that claims and never commits them, so
+    /// the sub-program, too, must end through `pico-sdk`'s halt for its own claims to count as
+    /// made: the check cannot tell the two apart.
+    ///
+    /// **The claims are checked before anything is proved.** After emulation the digest the guest
+    /// committed over its claims is held against the chain over `sub_proofs`. A run whose claims
+    /// are not the sub-proofs is refused with [`ProveError::ClaimsMismatch`], whose
+    /// [`ClaimMismatch`] names what differs: a sub-proof missing, one too many, another order, a
+    /// claim of another program, or of another output. In whitelist mode the whitelist is then
+    /// held to have the deferred node's leaf, still before anything is proved: an artifact
+    /// without it is stale, and the run is refused with
+    /// [`ProveError::DeferredKeyNotWhitelisted`].
+    ///
+    /// **The guest must end through `pico-sdk`'s halt**, which its `entrypoint!` runs: the halt
+    /// commits the digest of the claims, and a claim binds only through that digest. A guest
+    /// that halts on its own and never commits it has a proof that checks none of its claims,
+    /// and with sub-proofs it is refused with [`ProveError::DeferredDigestNotCommitted`].
+    ///
+    /// **What binds a claim is what the guest commits.** `vk_digest` is the sub-program's
+    /// [`ProgramId`] in this prover's mode ([`ProgramId::as_words`]). The proof shows that every
+    /// claim the guest made is backed; which claims it made, a verifier knows only from the
+    /// guest's code and from the bytes it committed. So the guest must fix the id in its own
+    /// code, or commit it so that whoever verifies the outer proof can hold it against the id
+    /// they expect. A guest that reads it from its input and does neither attests to a proof of
+    /// whichever program the prover chose. `verify_pico_proof` checks nothing when it runs, so
+    /// an execution, or a proof below [`Phase::Combine`], says nothing about the claims.
+    ///
+    /// The deferred nodes are proved on the host in every build. A `cuda` build proves a run with
+    /// sub-proofs as it proves a [`Phase::Wrap`] one, whatever the phase: its RISC-V chunks and
+    /// its compress proof on card 0, the recursion proofs between them on the CPU. The GPU
+    /// pipeline, which [`Self::prove_to`] takes there for a whitelist-mode [`Phase::Combine`] or
+    /// [`Phase::Compress`], neither proves nor accepts deferred nodes.
+    ///
+    /// With `verify_keys(false)` the call works the same on sub-proofs made in this process,
+    /// for testing: nothing authenticates a key outside whitelist mode.
+    pub fn prove_to_with_sub_proofs<'a>(
+        &mut self,
+        stdin: Stdin,
+        phase: Phase,
+        sub_proofs: impl IntoIterator<Item = &'a Proof>,
+    ) -> Result<Proof, ProveError> {
         phase.ensure_available()?;
+        let sub_proofs = self.admit_sub_proofs(sub_proofs, phase)?;
 
         // Whitelist Combine and Compress go to every visible card; the rest prove on card 0 (see
-        // `cuda`).
+        // `cuda`), a run with sub-proofs among them: the GPU pipeline builds no deferred node.
         #[cfg(feature = "cuda")]
-        if matches!(phase, Phase::Combine | Phase::Compress) && self.vk_map.is_some() {
+        if sub_proofs.is_empty()
+            && matches!(phase, Phase::Combine | Phase::Compress)
+            && self.vk_map.is_some()
+        {
+            self.refuse_unbacked_claims(&stdin)?;
             return self.prove_gpu(stdin, phase);
         }
 
         let mut emulated = self.emulate(stdin)?;
-        let committed = emulated.execution.committed_bytes;
         let misaligned = emulated.execution.misaligned_accesses;
-        let proved = self.prove_records(std::mem::take(&mut emulated.records), committed, phase);
-        // Empty: the prove took the records and dropped each with its prove job. This ends the
-        // ledger run.
+        let checked = check_deferred_claims(&emulated.records, &sub_proofs, phase)
+            .and_then(|()| self.check_deferred_key(&sub_proofs));
+        let proved = match checked {
+            Ok(()) => {
+                let committed = emulated.execution.committed_bytes;
+                self.prove_records(
+                    std::mem::take(&mut emulated.records),
+                    committed,
+                    phase,
+                    &sub_proofs,
+                )
+            }
+            Err(refused) => Err(refused),
+        };
+        // Empty when the prove took the records, and dropped each with its prove job; still full
+        // when the claims were refused. Either way this drops what is left and ends the ledger
+        // run.
         pico_vm::mle::ledger::drop_records(emulated.records);
         proved.map(|proof| proof.counting(misaligned))
     }
@@ -1708,30 +1852,248 @@ impl Prover {
     /// Needs `verify_keys(true)`, and without it refuses before anything is emulated, with
     /// [`ProveError::EvmRequiresWhitelist`]: the one on-chain verifier is set up for the circuit
     /// that bakes in the whitelist root. A guest that never commits is refused after emulation,
-    /// before proving, with [`ProveError::EvmNoCommittedDigest`].
+    /// before proving, with [`ProveError::EvmNoCommittedDigest`], and one that claims sub-proofs
+    /// with [`ProveError::SubProofsMissing`]: [`Self::prove_evm_with_sub_proofs`] proves it.
     #[cfg(feature = "multi-field-transcript")]
     pub fn prove_evm(&mut self, stdin: Stdin) -> Result<crate::EvmBundle, ProveError> {
+        self.prove_evm_with_sub_proofs(stdin, NO_SUB_PROOFS)
+    }
+
+    /// [`Self::prove_evm`] for a guest that claims sub-proofs, as
+    /// [`Self::prove_to_with_sub_proofs`] is to [`Self::prove_to`]: the same sub-proofs, refused
+    /// for the same reasons at the same points. The bundle is the one [`Self::prove_evm`]
+    /// returns, on the same wrap circuit, so the Groth16 or PLONK keys of one setup prove it:
+    /// its constraints file is the one every run writes, and its two public inputs are this
+    /// program's id and its committed digest, with nothing of the sub-proofs.
+    #[cfg(feature = "multi-field-transcript")]
+    pub fn prove_evm_with_sub_proofs<'a>(
+        &mut self,
+        stdin: Stdin,
+        sub_proofs: impl IntoIterator<Item = &'a Proof>,
+    ) -> Result<crate::EvmBundle, ProveError> {
         // The root `prove_outer` bakes into the wrap circuit comes from this map.
         let Some(vk_root) = self.vk_map.as_ref().map(|map| digest_words(&map.root())) else {
             return Err(ProveError::EvmRequiresWhitelist);
         };
+        let phase = Phase::Wrap;
+        let sub_proofs = self.admit_sub_proofs(sub_proofs, phase)?;
         let mut emulated = self.emulate(stdin)?;
         let misaligned = emulated.execution.misaligned_accesses;
-        let proved = if binding::commits(&emulated.records) {
-            let committed = emulated.execution.committed_bytes;
-            self.prove_records(
-                std::mem::take(&mut emulated.records),
-                committed,
-                Phase::Wrap,
-            )
-            .map(|proof| proof.counting(misaligned))
+        let refused = if binding::commits(&emulated.records) {
+            check_deferred_claims(&emulated.records, &sub_proofs, phase)
+                .and_then(|()| self.check_deferred_key(&sub_proofs))
+                .err()
         } else {
-            Err(ProveError::EvmNoCommittedDigest)
+            Some(ProveError::EvmNoCommittedDigest)
         };
-        // Empty when the prove took them; still full when there was no committed digest to prove.
+        let proved = match refused {
+            None => {
+                let committed = emulated.execution.committed_bytes;
+                self.prove_records(
+                    std::mem::take(&mut emulated.records),
+                    committed,
+                    phase,
+                    &sub_proofs,
+                )
+                .map(|proof| proof.counting(misaligned))
+            }
+            Some(refused) => Err(refused),
+        };
+        // Empty when the prove took them; still full when the run was refused before proving.
         // Either way this drops what is left and ends the ledger run.
         pico_vm::mle::ledger::drop_records(emulated.records);
         crate::EvmBundle::from_wrap_proof(proved?, vk_root)
+    }
+
+    /// Refuse a guest that commits claims in a run given no sub-proof, before the GPU pipeline
+    /// starts on it ([`ProveError::SubProofsMissing`]).
+    ///
+    /// The pipeline emulates while it proves, so it meets such a run only at its root, which no
+    /// node backs. The root is refused there by a panic of the pipeline's, not by a guest
+    /// failure, so the process is poisoned for GPU proving until it restarts
+    /// ([`ProveError::GpuPoisoned`]). To keep one such job from stopping a proving service, a
+    /// guest whose program can make a claim through `pico-sdk` ([`binding::has_claim_site`]) is
+    /// emulated once here first, its records dropped as they are read. That is one more
+    /// emulation for a run of a program with such a site, and nothing for a program without.
+    ///
+    /// The emulation is the host path's, with its replay workers, not the pipeline's. Where it
+    /// is the first emulation of the process, the emulator's memory pool is built for that
+    /// count, one memory a worker and the batch being cut, which on a low-memory host
+    /// (`PICO_HOST_MEM`) is more than the four it otherwise starts with; the pool keeps its
+    /// size. [`Self::execute_chunked`] and `prove_evm` do the same in a `cuda` build.
+    ///
+    /// A guest that makes the ecall with code of its own is not seen, and still fails in the
+    /// pipeline.
+    #[cfg(any(feature = "cuda", test))]
+    pub(crate) fn refuse_unbacked_claims(&self, stdin: &Stdin) -> Result<(), ProveError> {
+        if !self.claim_site {
+            return Ok(());
+        }
+        let _lease = self.aot_registration.lease()?;
+        let mut commit = binding::DeferredCommit::default();
+        stream_program(
+            self.program.clone(),
+            self.opts,
+            self.emulation,
+            stdin.clone(),
+            |record| commit.see(&record),
+        )?;
+        match commit.claims() {
+            Some(committed) => Err(ProveError::SubProofsMissing { committed }),
+            None => Ok(()),
+        }
+    }
+
+    /// Hold the sub-proofs of a run to what a deferred node requires of the proof it verifies,
+    /// before anything is emulated, and fold them into the digest their chain ends on. What the
+    /// circuit would refuse anyway is refused here, naming the sub-proof and the reason.
+    ///
+    /// A sub-proof is a [`Proof`], verified when it was made, and is not verified again: this
+    /// reads its public values, its key and its mode, and nothing of the proof behind them. The
+    /// claim check after the emulation ([`check_deferred_claims`]) reads no more.
+    fn admit_sub_proofs<'a>(
+        &self,
+        sub_proofs: impl IntoIterator<Item = &'a Proof>,
+        phase: Phase,
+    ) -> Result<SubProofs, ProveError> {
+        let sub_proofs: Vec<&Proof> = sub_proofs.into_iter().collect();
+        if sub_proofs.is_empty() {
+            return Ok(SubProofs::none());
+        }
+        if phase < Phase::Combine {
+            return Err(ProveError::InconsistentOptions(format!(
+                "{} sub-proof(s) were given to a run that stops at {phase}: the deferred nodes \
+                 that verify them are children of the combine tree, so a proof below \
+                 Phase::Combine checks none of the guest's claims",
+                sub_proofs.len()
+            )));
+        }
+        let whitelist_root = self.vk_map.as_ref().map(|map| digest_words(&map.root()));
+        let mut roots = Vec::with_capacity(sub_proofs.len());
+        let mut backed = Vec::with_capacity(sub_proofs.len());
+        for (index, sub_proof) in sub_proofs.into_iter().enumerate() {
+            let refused = |reason| ProveError::SubProofRefused { index, reason };
+            let Payload::Combine(root) = &sub_proof.payload else {
+                return Err(refused(SubProofRefusal::NotACombineRoot {
+                    phase: sub_proof.phase,
+                }));
+            };
+            if sub_proof.verify_keys != self.verify_keys {
+                return Err(refused(SubProofRefusal::OtherMode {
+                    sub_proof_verify_keys: sub_proof.verify_keys,
+                }));
+            }
+            let facts = binding::root_facts(&root.0.public_values)
+                .filter(|facts| facts.complete)
+                .ok_or_else(|| refused(SubProofRefusal::Incomplete))?;
+            if let (Some(map), Some(prover)) = (&self.vk_map, whitelist_root) {
+                if facts.vk_root != prover {
+                    return Err(refused(SubProofRefusal::OtherWhitelistRoot {
+                        sub_proof: facts.vk_root,
+                        prover,
+                    }));
+                }
+                if map.find(&vk_identity(&root.1)).is_none() {
+                    return Err(refused(SubProofRefusal::KeyNotWhitelisted));
+                }
+            }
+            if facts.deferred_proofs_digest != [0; 8] {
+                return Err(refused(SubProofRefusal::Defers {
+                    digest: facts.deferred_proofs_digest,
+                }));
+            }
+            backed.push(binding::Claim {
+                program: facts.program,
+                output_digest: binding::recursion_committed_digest(
+                    &root.0.public_values,
+                    Phase::Combine,
+                )?,
+            });
+            roots.push((**root).clone());
+        }
+        let digest = chain_digest(&roots)
+            .map_err(|e| ProveError::verification(Phase::Combine, format!("{e:#}")))?;
+        Ok(SubProofs {
+            roots,
+            backed,
+            digest,
+        })
+    }
+
+    /// In whitelist mode, hold the deferred node's key to the whitelist: the last check of a run
+    /// with sub-proofs before it proves, made once its claims are known to be the sub-proofs.
+    ///
+    /// The node has one key for every guest and every sub-proof, the whitelist's deferred leaf,
+    /// so a whitelist without it is a stale artifact
+    /// ([`ProveError::DeferredKeyNotWhitelisted`]) and nothing of this run's. It is found here,
+    /// and not after the RISC-V and convert proofs, where the node is proved. The node is
+    /// keygen'd over each sub-proof's layout, which is the first thing read of a sub-proof beyond
+    /// its public values; the key stays in the machine for the run.
+    fn check_deferred_key(&mut self, sub_proofs: &SubProofs) -> Result<(), ProveError> {
+        let Some(map) = self.vk_map.clone() else {
+            return Ok(());
+        };
+        if sub_proofs.is_empty() {
+            return Ok(());
+        }
+        let deferred = self.deferred_machine();
+        let mut node_vks: Vec<Arc<VerifyingKey>> = Vec::new();
+        for (proof, vk) in &sub_proofs.roots {
+            let layout = extract_recursion_vk_layout(vk, Some(proof));
+            let node_vk = deferred.preregister(&layout)?;
+            if !node_vks.iter().any(|seen| Arc::ptr_eq(seen, &node_vk)) {
+                node_vks.push(node_vk);
+            }
+        }
+        if not_whitelisted(&map, node_vks.iter().map(|vk| &**vk)) > 0 {
+            return Err(ProveError::DeferredKeyNotWhitelisted);
+        }
+        Ok(())
+    }
+
+    /// The prover of the deferred nodes, built on first use, with the whitelist when there is
+    /// one.
+    fn deferred_machine(&mut self) -> &mut DeferredMachine {
+        let (riscv_vm_vk, verify_keys) = (&self.riscv_vm_vk, self.verify_keys);
+        let deferred = self.deferred.get_or_insert_with(|| {
+            DeferredMachine::new(
+                recursion_params_with_128_bits_security(),
+                riscv_vm_vk.clone(),
+                verify_keys,
+            )
+        });
+        if let Some(map) = &self.vk_map {
+            deferred.set_vk_map(Arc::clone(map));
+        }
+        deferred
+    }
+
+    /// One deferred node per sub-proof, in the order given, each verified: the children of the
+    /// tree that go between the global LogUp's nodes and the chunks' leaves. The node's key was
+    /// held against the whitelist before the run proved anything ([`Self::check_deferred_key`]).
+    fn prove_deferred_nodes(
+        &mut self,
+        sub_proofs: &SubProofs,
+    ) -> Result<Vec<ProofWithVk>, ProveError> {
+        let phase = Phase::Combine;
+        let deferred = self.deferred_machine();
+        let (nodes, digest) = deferred
+            .prove_chain(&sub_proofs.roots)
+            .map_err(|e| ProveError::proving(phase, format!("{e:#}")))?;
+        for node in &nodes {
+            deferred
+                .verify(node)
+                .map_err(|e| ProveError::verification(phase, format!("{e:#}")))?;
+        }
+        // The leaves were proved carrying the digest the sub-proofs fold to; the nodes must end
+        // their chain on it.
+        if digest != sub_proofs.digest {
+            return Err(ProveError::verification(
+                phase,
+                "the deferred nodes' chain does not end on the digest the sub-proofs fold to",
+            ));
+        }
+        Ok(nodes)
     }
 
     pub(crate) fn emulate(&self, stdin: Stdin) -> Result<Emulation, ProveError> {
@@ -1776,16 +2138,34 @@ impl Prover {
         {
             self.embed = None;
         }
+        // One key per sub-proof layout: one in whitelist mode, where every sub-proof is a
+        // combine-tier root, and outside it as many as the sub-proofs' roots have shapes.
+        if self
+            .deferred
+            .as_ref()
+            .is_some_and(|deferred| deferred.num_distinct_shapes() > MAX_RETAINED_KEYS)
+        {
+            self.deferred = None;
+        }
     }
 
     /// Takes the records: the riscv prove uses each without a copy and drops it when that chunk's
     /// prove job is done with it, so no record is held into the recursion phases.
+    ///
+    /// `sub_proofs` are the run's admitted sub-proofs ([`Self::admit_sub_proofs`]), whose claims
+    /// the caller has held against the records ([`check_deferred_claims`]); [`SubProofs::none`]
+    /// for a run that defers nothing.
     pub(crate) fn prove_records(
         &mut self,
         records: Vec<EmulationRecord>,
         committed: Vec<u8>,
         phase: Phase,
+        sub_proofs: &SubProofs,
     ) -> Result<Proof, ProveError> {
+        #[cfg(test)]
+        {
+            self.runs_proved += 1;
+        }
         check_chips_provable(&records)?;
         self.riscv.check_chunk_shapes(&records)?;
         let bundle = self
@@ -1836,6 +2216,10 @@ impl Prover {
 
         // The leaves are proved as many at once as the chunks were.
         convert.set_concurrency(self.concurrency);
+        // Every leaf carries the value the deferred nodes' chain ends on: zero without
+        // sub-proofs. The machine is kept across runs and keeps what it was last given, so each
+        // run states its own, the zero included.
+        convert.set_final_deferred_digest(sub_proofs.digest);
 
         if let Some(map) = &vk_map {
             // Checked before anything is proved under the new keys. They are dropped again, so a
@@ -1939,6 +2323,11 @@ impl Prover {
                     missing,
                 });
             }
+        }
+        // The deferred nodes follow, in the order of the guest's claims, and advance the chain
+        // from zero to the value the leaves carry.
+        if !sub_proofs.is_empty() {
+            leaves.extend(self.prove_deferred_nodes(sub_proofs)?);
         }
         leaves.extend(convert_proofs);
         let root = self
@@ -2313,7 +2702,8 @@ impl Prover {
         }
     }
 
-    /// The one entry point for a proof loaded from a file.
+    /// The entry point for a proof of this prover's own program loaded from a file. A root of
+    /// another program, kept to be claimed, goes through [`Self::verify_sub_proof`].
     ///
     /// Checks, in order: the operating point, the program identity, then a phase-specific
     /// verification, then the SHA-256 rebinding of the stored output bytes. Only then does a
@@ -2398,6 +2788,303 @@ impl Prover {
             }
         }
     }
+
+    /// A complete combine root of **another program**, loaded from a file, as a [`Proof`]: what
+    /// [`Self::prove_to_with_sub_proofs`] takes as a sub-proof, for a caller that keeps the roots
+    /// of its sub-programs in files ([`Proof::write`]) from one run to the next. Whitelist mode
+    /// only, and nothing of the sub-program is needed, neither its ELF nor a prover for it.
+    ///
+    /// Nothing in the file is trusted. The root is verified against this prover's pinned
+    /// whitelist as [`Self::verify_artifact`] verifies one of its own program: its key must be a
+    /// member, the proof must verify under it, be complete and carry this whitelist's root. The
+    /// program it attests to is then read off the verified proof, and the file is refused unless
+    /// it names that program; the stored bytes are refused unless they hash to the digest the
+    /// proof commits to. So [`Proof::program_id`] and [`Proof::committed`] of the result are the
+    /// proof's, and a caller compares them with the sub-program and the output it expects.
+    ///
+    /// Refused by name: a prover outside whitelist mode ([`ProveError::WhitelistRequired`]), a
+    /// file made at another operating point ([`ProveError::OperatingPointMismatch`]), and a file
+    /// that holds anything but a combine root ([`ProveError::SubProofRefused`]). Whether the
+    /// result can back a claim is decided where it is used, by the rules of
+    /// [`Self::prove_to_with_sub_proofs`]. [`Self::verify_sub_proof_v3`] takes a root kept as a v3
+    /// envelope instead.
+    pub fn verify_sub_proof(&self, artifact: ProofArtifact) -> Result<Proof, ProveError> {
+        let phase = Phase::Combine;
+        let Some(apex) = &self.apex else {
+            return Err(ProveError::WhitelistRequired { phase });
+        };
+        if artifact.log_stacked_height != self.log_stacked_height
+            || artifact.verify_keys != self.verify_keys
+        {
+            return Err(ProveError::OperatingPointMismatch {
+                expected_log_stacked_height: self.log_stacked_height,
+                found_log_stacked_height: artifact.log_stacked_height,
+                expected_verify_keys: self.verify_keys,
+                found_verify_keys: artifact.verify_keys,
+            });
+        }
+        let found = artifact.phase();
+        let ProofArtifact {
+            program_id: named,
+            committed,
+            payload,
+            ..
+        } = artifact;
+        let LoadedPayload::Combine(root) = payload else {
+            return Err(ProveError::SubProofRefused {
+                index: 0,
+                reason: SubProofRefusal::NotACombineRoot { phase: found },
+            });
+        };
+        let proof = self.verified_root_of_any_program(apex, root, committed)?;
+        if proof.program_id != named {
+            return Err(ProveError::verification(
+                phase,
+                format!(
+                    "the file names the program {named}, and the root in it attests to {}",
+                    proof.program_id
+                ),
+            ));
+        }
+        Ok(proof)
+    }
+
+    /// [`Self::verify_sub_proof`] for a root kept as [`Proof::export_v3`] gives it: the v3
+    /// envelope and the committed bytes. The envelope names no program, so there is no claim of
+    /// the file's to hold the root to: [`Proof::program_id`] of the result is the program the
+    /// verified root attests to, for the caller to compare with the one it expects.
+    ///
+    /// An envelope is of whitelist mode by construction, and carries only a combine root; one
+    /// that does not decode is refused with [`ProveError::Format`].
+    pub fn verify_sub_proof_v3(
+        &self,
+        envelope: &[u8],
+        committed: Vec<u8>,
+    ) -> Result<Proof, ProveError> {
+        let Some(apex) = &self.apex else {
+            return Err(ProveError::WhitelistRequired {
+                phase: Phase::Combine,
+            });
+        };
+        let root = pico_verifier::envelope::decode_root_proof_v3(envelope)
+            .map_err(|e| ProveError::Format(format!("cannot decode the v3 envelope: {e}")))?;
+        self.verified_root_of_any_program(apex, Box::new(root), committed)
+    }
+
+    /// A combine root of any program, read from outside, as a [`Proof`]: complete, verified by
+    /// `apex` in every respect but the program it pins, with `committed` bound to it by hash.
+    /// The program is the one the verified root attests to.
+    fn verified_root_of_any_program(
+        &self,
+        apex: &MleApexVerifier,
+        root: Box<ProofWithVk>,
+        committed: Vec<u8>,
+    ) -> Result<Proof, ProveError> {
+        let phase = Phase::Combine;
+        if !binding::is_complete_root(&root.0.public_values) {
+            return Err(ProveError::Incomplete);
+        }
+        // Every check of the apex but the one that pins this prover's own program: the program
+        // is whichever the verified root attests to.
+        let program_id = apex
+            .verify_any_program(&root)
+            .map(|digest| ProgramId(digest_words(&digest)))
+            .map_err(|e| ProveError::verification(phase, format!("{e:#}")))?;
+        let digest = binding::recursion_committed_digest(&root.0.public_values, phase)?;
+        let (committed, committed_value_digest) = binding::rebind(committed, digest)?.into_parts();
+        Ok(Proof {
+            phase,
+            program_id,
+            log_stacked_height: self.log_stacked_height,
+            verify_keys: self.verify_keys,
+            committed,
+            committed_value_digest,
+            chunk_count: None,
+            distinct_shapes: None,
+            misaligned_accesses: None,
+            payload: Payload::Combine(root),
+        })
+    }
+}
+
+/// The sub-proofs of a run that claims none.
+const NO_SUB_PROOFS: [&Proof; 0] = [];
+
+/// The sub-proofs of one run, admitted ([`Prover::admit_sub_proofs`]): the roots, each of which a
+/// deferred node verifies, in the order of the guest's claims, and the digest their chain ends
+/// on. Empty, with the zero digest, for a run that defers nothing.
+pub(crate) struct SubProofs {
+    roots: Vec<ProofWithVk>,
+    /// The claim each root backs: the program it attests to and the digest of its output.
+    backed: Vec<binding::Claim>,
+    digest: [Kb; 8],
+}
+
+impl SubProofs {
+    /// Of a run that defers nothing: no node, and the chain stays at zero.
+    pub(crate) fn none() -> Self {
+        Self {
+            roots: Vec::new(),
+            backed: Vec::new(),
+            digest: Default::default(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+}
+
+/// Hold the deferred digest the guest committed against the sub-proofs the run was given, once the
+/// run is emulated and before anything is proved.
+///
+/// The root closes only if the two agree: it requires the chain the deferred nodes build, from
+/// zero, to end on the guest's digest. So the comparison made here is the root's own, and a run it
+/// refuses could only have failed there, after every chunk was proved. It is made for a run that
+/// reaches the root; below [`Phase::Combine`] no proof reads the deferred digest.
+///
+/// A run given sub-proofs whose guest committed no digest is refused by name: its proof would
+/// carry the zero digest and check no claim, whatever the guest called.
+fn check_deferred_claims(
+    records: &[EmulationRecord],
+    sub_proofs: &SubProofs,
+    phase: Phase,
+) -> Result<(), ProveError> {
+    if phase < Phase::Combine {
+        return Ok(());
+    }
+    let written = binding::deferred_digest_written(records);
+    let given = sub_proofs.roots.len();
+    if given == 0 {
+        // A guest that claims nothing wrote zero, which is every run but a deferring one; the
+        // events are read only for a guest that wrote a digest. Words no chunk committed in
+        // full bind nothing, and such a run is left to the proof as before: a guest that never
+        // commits them proves, with its claims unchecked, and one that commits some of the
+        // eight cannot be proved (`docs/deferred.md`).
+        return if written != [0; 8] && binding::deferred_digest_committed(records) {
+            Err(ProveError::SubProofsMissing { committed: written })
+        } else {
+            Ok(())
+        };
+    }
+    if !binding::deferred_digest_committed(records) {
+        return Err(ProveError::DeferredDigestNotCommitted { sub_proofs: given });
+    }
+    let expected = digest_words(&sub_proofs.digest);
+    if written != expected {
+        return Err(ProveError::ClaimsMismatch {
+            reason: name_mismatch(records, &sub_proofs.backed, written, expected),
+        });
+    }
+    Ok(())
+}
+
+/// What differs between the guest's claims and the claims the sub-proofs back, for a run whose
+/// committed digest `written` is not the sub-proofs' `expected`.
+///
+/// The claims are read off the records, and the reading is used only if it folds to `written`:
+/// then it is what the guest claimed, whatever way it was read. Otherwise the two digests are all
+/// that is known.
+pub(crate) fn name_mismatch(
+    records: &[EmulationRecord],
+    backed: &[binding::Claim],
+    written: [u32; 8],
+    expected: [u32; 8],
+) -> ClaimMismatch {
+    binding::guest_claims(records)
+        .filter(|claims| binding::fold_claims(claims) == written)
+        .and_then(|claims| compare_claims(&claims, backed))
+        .unwrap_or(ClaimMismatch::Unnamed {
+            committed: written,
+            expected,
+            sub_proofs: backed.len(),
+        })
+}
+
+/// How `claims`, the guest's, differ from `backed`, the claims the sub-proofs given back, one
+/// for one and in order; `None` if they do not.
+///
+/// The lists are first held against each other without their order, each sub-proof standing for
+/// one claim, so that what is named is a claim that no sub-proof backs or a sub-proof that backs
+/// no claim, wherever it stands:
+///
+/// - more claims than sub-proofs: the first claim left without one;
+/// - fewer: the first sub-proof left without a claim;
+/// - as many, and something left over on both sides: the first claim left, against a left-over
+///   sub-proof of the program it claims (another output) or, with none, the first left-over
+///   sub-proof (another program);
+/// - nothing left over: the same proofs in another order.
+pub(crate) fn compare_claims(
+    claims: &[binding::Claim],
+    backed: &[binding::Claim],
+) -> Option<ClaimMismatch> {
+    if claims == backed {
+        return None;
+    }
+    let (made, given) = (claims.len(), backed.len());
+    let unbacked = left_over(claims, backed);
+    let unclaimed = left_over(backed, claims);
+    Some(match (unbacked.first(), unclaimed.first()) {
+        // More claims than sub-proofs leave a claim over, and fewer a sub-proof.
+        (Some(&index), _) if made > given => ClaimMismatch::MissingSubProof {
+            claims: made,
+            sub_proofs: given,
+            index,
+            program: ProgramId(claims[index].program),
+        },
+        (_, Some(&index)) if made < given => ClaimMismatch::ExtraSubProof {
+            claims: made,
+            sub_proofs: given,
+            index,
+        },
+        (Some(&claim), Some(&first)) => {
+            let claimed = &claims[claim];
+            match unclaimed
+                .iter()
+                .find(|&&at| backed[at].program == claimed.program)
+            {
+                Some(&sub_proof) => ClaimMismatch::AnotherOutput {
+                    claim,
+                    sub_proof,
+                    claimed: claimed.output_digest,
+                    committed: backed[sub_proof].output_digest,
+                },
+                None => ClaimMismatch::AnotherProgram {
+                    claim,
+                    sub_proof: first,
+                    claimed: ProgramId(claimed.program),
+                    proved: ProgramId(backed[first].program),
+                },
+            }
+        }
+        // The same proofs: the lists differ, so their order does.
+        _ => ClaimMismatch::WrongOrder {
+            index: claims
+                .iter()
+                .zip(backed)
+                .position(|(claim, sub_proof)| claim != sub_proof)?,
+        },
+    })
+}
+
+/// The places in `of` whose claim none in `by` is left to match, each claim of `by` matching one
+/// of `of` at most.
+fn left_over(of: &[binding::Claim], by: &[binding::Claim]) -> Vec<usize> {
+    let mut available = BTreeMap::<&binding::Claim, usize>::new();
+    for claim in by {
+        *available.entry(claim).or_default() += 1;
+    }
+    of.iter()
+        .enumerate()
+        .filter(|(_, claim)| match available.get_mut(claim) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// How many of `vks` the whitelist does not contain.

@@ -43,6 +43,74 @@
 //! would fill, per RISC-V AIR, and [`ProverBuilder::execute_with_cost`] reports that and
 //! `execute_chunked`'s [`Execution`] from one emulation.
 //!
+//! # Sub-proofs
+//!
+//! A guest can claim what another program proved: `pico_sdk::verify::verify_pico_proof(vk_digest,
+//! pv_digest)` says that the program `vk_digest` committed bytes whose SHA-256 is `pv_digest`. The
+//! call checks nothing when it runs. The proof of the run checks it, with one deferred node per
+//! claim that verifies a complete proof of the claimed program (`docs/deferred.md`), and
+//! [`Prover::prove_to_with_sub_proofs`] is how a run is handed those proofs:
+//!
+//! ```no_run
+//! use pico_prover::{Phase, Prover, Stdin};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let (leaf_elf, elf): (Vec<u8>, Vec<u8>) = Default::default();
+//! // The sub-program, proved to its complete root, the `Phase::Combine` proof.
+//! let mut leaf_prover = Prover::builder(&leaf_elf).shipped_whitelist().build()?;
+//! let leaf = leaf_prover.prove(Stdin::from(&10u32))?;
+//!
+//! // The program whose guest claims it. The guest holds the sub-program's id as a constant of
+//! // its own code, `leaf.program_id().as_words()`, and reads only the bytes it committed.
+//! let mut stdin = Stdin::new();
+//! stdin.write_bytes(leaf.committed().as_bytes());
+//! let mut prover = Prover::builder(&elf).shipped_whitelist().build()?;
+//! // One sub-proof per `verify_pico_proof` call, in the order of the calls.
+//! let proof = prover.prove_to_with_sub_proofs(stdin, Phase::Compress, [&leaf])?;
+//! # let _ = proof;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The proof returned is the one [`Prover::prove_to`] returns for a guest that claims nothing, for
+//! the same verifiers: `pico_verifier::verify_compress` takes it as any other compress proof.
+//! `Prover::prove_evm_with_sub_proofs` is the same for the wrap path: its `EvmBundle` writes the
+//! two files the gnark prover takes, for Groth16 or PLONK, and the circuit among them is the one
+//! every program's run writes, so the keys of one setup serve a run with sub-proofs too.
+//!
+//! A sub-proof is a [`Phase::Combine`] proof of this prover's mode and, in whitelist mode, of its
+//! whitelist root, whose own deferred digest is zero; [`SubProofRefusal`] lists what is refused,
+//! before the guest is emulated. Once it is emulated, and before anything is proved, its claims
+//! are held against the sub-proofs: a run whose claims are not the sub-proofs is refused
+//! ([`ProveError::ClaimsMismatch`]) with a [`ClaimMismatch`] that names what differs (a sub-proof
+//! missing, one too many, another order, a claim of another program or of another output; for a
+//! guest whose claims cannot be read off its run, [`ClaimMismatch::Unnamed`] with the two
+//! digests), as is one given sub-proofs whose guest committed no deferred digest
+//! ([`ProveError::DeferredDigestNotCommitted`]) and one whose guest claims sub-proofs and was
+//! given none ([`ProveError::SubProofsMissing`]). In whitelist mode an artifact without the
+//! deferred node's leaf is refused at the same point
+//! ([`ProveError::DeferredKeyNotWhitelisted`]).
+//!
+//! Three things stay with the guest's author.
+//!
+//! - **What binds a claim is what the guest commits.** The proof shows that every claim the guest
+//!   made is backed. Which claims it made, a verifier knows only from the guest's code and from
+//!   the bytes it committed. So the guest fixes the sub-program's id in its own code, as in the
+//!   example above, or commits the id, and whoever verifies the outer proof then holds the
+//!   committed id against the one they expect (`examples/aggregator` does this). A guest that
+//!   reads the id from its input and does neither attests to a proof of whichever program the
+//!   prover chose.
+//! - **The guest ends through `pico-sdk`'s entrypoint**, whose halt commits the claims: a guest
+//!   that never commits them proves, without sub-proofs, to a proof that checks none.
+//! - **A claimed program does not claim sub-proofs itself**, and ends through `pico-sdk`'s halt
+//!   too. What a deferred node checks is that its sub-proof's deferred digest is zero, which
+//!   holds for a program without claims and also for one that claims and never commits them:
+//!   pinning such a sub-program takes on claims nobody checked.
+//!
+//! A root kept in a file comes back as a sub-proof through [`Prover::verify_sub_proof`], or
+//! [`Prover::verify_sub_proof_v3`] for a v3 envelope, on the prover of the program that claims
+//! it; see "Persisting a proof".
+//!
 //! # Verifying outside this crate
 //!
 //! In whitelist mode ([`ProverBuilder::shipped_whitelist`] needs no files), [`Prover::vk_bundle`]
@@ -54,13 +122,21 @@
 //! # Persisting a proof
 //!
 //! [`Proof::write`] and [`ProofArtifact::read`] move a proof between processes, and
-//! [`Prover::verify_artifact`] is the single entry point that can answer for one. What it can
-//! answer depends on the phase, and the asymmetry is real rather than a limitation of the
-//! implementation: a RISC-V verifying key is a function of the program, so a verifier holding the
-//! ELF can derive it, while a recursion circuit's shape is not, so a verifier has nothing to derive
-//! an honest key from and needs an authenticated whitelist. [`Prover::verify_artifact`] documents
-//! what each phase is bound to. A compress file is answered for like a combine root: against the
-//! pinned whitelist (its key is a whitelist leaf) or by the prover that produced it.
+//! [`Prover::verify_artifact`] is the entry point that can answer for one of this prover's own
+//! program. What it can answer depends on the phase, and the asymmetry is real rather than a
+//! limitation of the implementation: a RISC-V verifying key is a function of the program, so a
+//! verifier holding the ELF can derive it, while a recursion circuit's shape is not, so a
+//! verifier has nothing to derive an honest key from and needs an authenticated whitelist.
+//! [`Prover::verify_artifact`] documents what each phase is bound to. A compress file is
+//! answered for like a combine root: against the pinned whitelist (its key is a whitelist leaf)
+//! or by the prover that produced it.
+//!
+//! [`Prover::verify_artifact`] answers for its own program only. A combine root of **another**
+//! program, kept in a file to be claimed later, is verified by [`Prover::verify_sub_proof`], in
+//! whitelist mode: against the same pinned whitelist, with the program it attests to read off the
+//! verified proof, and without the other program's ELF or a prover for it.
+//! [`Prover::verify_sub_proof_v3`] takes the same root as the envelope and bytes of
+//! [`Proof::export_v3`].
 //!
 //! # What the options decide, and what they do not
 //!
@@ -181,7 +257,7 @@ pub use aot_library::{build_aot_library, AotBuildOptions};
 pub use artifact::{ProofArtifact, FORMAT_VERSION};
 pub use committed::CommittedValues;
 pub use cost::{ChipCost, CostComponent, CostEstimate};
-pub use error::{ProveError, ReadError};
+pub use error::{ClaimMismatch, ProveError, ReadError, SubProofRefusal};
 #[cfg(feature = "multi-field-transcript")]
 pub use evm::EvmBundle;
 pub use phase::Phase;

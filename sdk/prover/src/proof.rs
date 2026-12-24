@@ -42,9 +42,11 @@ pub(crate) enum Payload {
 
 /// A proof that has been verified, and whose committed bytes are bound to it.
 ///
-/// There is no public constructor: every `Proof` came out of a [`crate::Prover`] proving method or
-/// [`crate::Prover::verify_artifact`], all of which verify before they return and reject bytes that
-/// do not hash to the proof's `committed_value_digest`. That is what makes
+/// There is no public constructor: every `Proof` came out of a [`crate::Prover`] proving method,
+/// [`crate::Prover::verify_artifact`], or, for a root of another program,
+/// [`crate::Prover::verify_sub_proof`] or [`crate::Prover::verify_sub_proof_v3`], all of which
+/// verify before they return and reject bytes that do not hash to the proof's
+/// `committed_value_digest`. That is what makes
 /// [`Proof::committed`] mean *this proof's output* rather than *bytes that were nearby*.
 pub struct Proof {
     pub(crate) phase: Phase,
@@ -232,8 +234,8 @@ impl Proof {
     /// Write a container a fresh process can load with [`crate::ProofArtifact::read`].
     ///
     /// Only [`Phase::Riscv`], [`Phase::Combine`] and [`Phase::Compress`] can be written: those are
-    /// the ones the single verification entry point can answer for from a file. See
-    /// [`crate::ProofArtifact`].
+    /// the ones [`crate::Prover::verify_artifact`] can answer for from a file, and a combine
+    /// root is what [`crate::Prover::verify_sub_proof`] takes. See [`crate::ProofArtifact`].
     pub fn write(&self, path: impl AsRef<Path>) -> Result<(), ProveError> {
         crate::artifact::write(self, path.as_ref())
     }

@@ -325,6 +325,18 @@ impl DeferredMachine {
     }
 }
 
+/// The digest a chain of deferred nodes over `sub_proofs` ends on, in that order, from zero:
+/// what [`DeferredMachine::prove_chain`] returns beside the nodes, and what the guest's own
+/// `deferred_proofs_digest` has to equal for the tree to close. Nothing is proved or checked
+/// here, so a caller can hold a guest's committed digest against it before it proves a chunk.
+pub fn chain_digest(sub_proofs: &[ProofWithVk]) -> eyre::Result<[Kb; DIGEST_SIZE]> {
+    sub_proofs
+        .iter()
+        .try_fold([Kb::ZERO; DIGEST_SIZE], |acc, (proof, _)| {
+            chain_step(&acc, proof)
+        })
+}
+
 /// Host-side mirror of the in-circuit chain step. Same preimage and sponge as the guest's
 /// `hash_deferred_proof`, which is what makes the guest's claimed digest and the tree's
 /// reconstructed one comparable.

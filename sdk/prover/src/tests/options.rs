@@ -408,6 +408,7 @@ fn a_prover_failure_is_an_error() {
             emulated.records,
             emulated.committed_bytes,
             crate::Phase::Riscv,
+            &crate::prover::SubProofs::none(),
         )
         .expect_err("one guest's execution must not prove under another's keys");
     assert!(

@@ -18,7 +18,8 @@ use crate::{
 };
 
 /// A verified [`crate::Phase::Wrap`] proof made in whitelist mode, in the form the on-chain path
-/// takes it. Only [`crate::Prover::prove_evm`] returns one.
+/// takes it. Only [`crate::Prover::prove_evm`] and [`crate::Prover::prove_evm_with_sub_proofs`]
+/// return one.
 #[derive(Debug)]
 pub struct EvmBundle {
     pub(crate) proof: Proof,

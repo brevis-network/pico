@@ -130,7 +130,19 @@ impl MleApexVerifier {
     ///      combine node's whitelist via the in-circuit membership checks).
     ///   6. Recompute the PV digest and compare.
     pub fn verify(&self, root: &ProofWithVk) -> eyre::Result<()> {
-        self.verify_with(&self.engine, root, "root")
+        self.verify_with(&self.engine, root, "root", Anchor::OwnProgram)
+            .map(drop)
+    }
+
+    /// Accept a complete root proof of any program, and return the `riscv_vk_digest` it carries:
+    /// every check of [`Self::verify`] but the exe-identity anchor (4), which is left to the
+    /// caller, who holds the returned digest against the program it expects.
+    ///
+    /// For a root that is handed over as a sub-proof (`docs/deferred.md`). The deferred node that
+    /// verifies it hashes this digest into the chain, and the chain closes only on what the guest
+    /// claimed, so the identity is pinned there rather than here.
+    pub fn verify_any_program(&self, root: &ProofWithVk) -> eyre::Result<[Kb; 8]> {
+        self.verify_with(&self.engine, root, "root", Anchor::AnyProgram)
     }
 
     /// Accept a compress proof: the complete root re-proved under the compress preset, whose
@@ -139,15 +151,19 @@ impl MleApexVerifier {
     /// depend on it); the compress key is a whitelist leaf, so step 1 authenticates it
     /// the same way.
     pub fn verify_compress(&self, proof: &CompressProofWithVk) -> eyre::Result<()> {
-        self.verify_with(&self.compress_engine, proof, "compress")
+        self.verify_with(&self.compress_engine, proof, "compress", Anchor::OwnProgram)
+            .map(drop)
     }
 
+    /// The six checks, the fourth as `anchor` says; returns the `riscv_vk_digest` the proof
+    /// carries.
     fn verify_with(
         &self,
         engine: &Engine,
         proof_with_vk: &ProofWithVk,
         what: &str,
-    ) -> eyre::Result<()> {
+        anchor: Anchor,
+    ) -> eyre::Result<[Kb; 8]> {
         let (proof, vk) = proof_with_vk;
 
         // (1) Authenticate the supplied key: full identity ∈ whitelist. Fail typed on a
@@ -185,12 +201,15 @@ impl MleApexVerifier {
             eyre::bail!("{what} proof is not complete (flag_complete != 1)");
         }
         // (4) Exe-identity anchor.
-        let expected = digest_to_u32s(&self.riscv_vm_vk.digest());
-        for (j, &idx) in col.riscv_vk_digest.iter().enumerate() {
-            if pvs[idx] != Kb::from_u32(expected[j]) {
-                eyre::bail!(
-                    "{what} riscv_vk_digest limb {j} does not match the trusted RiscvVmVk digest"
-                );
+        if matches!(anchor, Anchor::OwnProgram) {
+            let expected = digest_to_u32s(&self.riscv_vm_vk.digest());
+            for (j, &idx) in col.riscv_vk_digest.iter().enumerate() {
+                if pvs[idx] != Kb::from_u32(expected[j]) {
+                    eyre::bail!(
+                        "{what} riscv_vk_digest limb {j} does not match the trusted RiscvVmVk \
+                         digest"
+                    );
+                }
             }
         }
         // (5) Whitelist root: the pinned constant, not whatever the map says.
@@ -211,8 +230,17 @@ impl MleApexVerifier {
                 eyre::bail!("{what} PV digest limb {j} does not match the recomputed hash");
             }
         }
-        Ok(())
+        Ok(col.riscv_vk_digest.map(|idx| pvs[idx]))
     }
+}
+
+/// Which program step (4) of the apex holds a proof to.
+#[derive(Clone, Copy)]
+enum Anchor {
+    /// The verifier's own `RiscvVmVk`.
+    OwnProgram,
+    /// None: the caller reads the identity off the verified proof.
+    AnyProgram,
 }
 
 #[cfg(test)]
@@ -464,6 +492,40 @@ mod tests {
         assert!(
             err.to_string().contains("self-reported pre_hash"),
             "expected the pre_hash recompute to reject, got: {err}"
+        );
+    }
+
+    /// `verify_any_program` drops the exe-identity anchor and nothing before it: an honest key
+    /// clears steps (1)-(2) as through `verify`, and a key outside the whitelist is refused at (1).
+    #[test]
+    fn verify_any_program_authenticates_the_key_the_same_way() {
+        let engine = engine();
+        let (pk, vk) = honest_keygen(&engine);
+        let proof = prove(&engine, &pk, honest_output());
+        let err = apex_trusting(&vk)
+            .verify_any_program(&(proof, Arc::new(vk.clone())))
+            .expect_err("the fixture carries no recursion public values");
+        assert!(
+            err.to_string().contains("no recursion public values"),
+            "honest key must clear steps (1)-(2), got: {err}"
+        );
+
+        let proof = prove(&engine, &pk, honest_output());
+        let map = map_with(&vk);
+        let apex = MleApexVerifier::with_members(
+            params(),
+            params(),
+            vec![map.membership(0)],
+            placeholder_vm_vk(),
+            map.root(),
+        )
+        .expect("the member verifies against its root");
+        let err = apex
+            .verify_any_program(&(proof, Arc::new(vk)))
+            .expect_err("a key outside the memberships must be refused");
+        assert!(
+            err.to_string().contains("not in the whitelist"),
+            "got: {err}"
         );
     }
 
