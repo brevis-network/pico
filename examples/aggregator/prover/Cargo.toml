@@ -8,7 +8,8 @@ categories = { workspace = true }
 
 
 [dependencies]
-# The SDK has no entry point for deferred proofs, so this drives the machines in `pico-vm` directly.
+# This drives the machines in `pico-vm` directly, to show the tree a deferred proof is built from.
+# The SDK's entry point for the same run is `pico_prover::Prover::prove_to_with_sub_proofs`.
 pico-vm = { path = "../../../vm" }
 pico-mle-core = { path = "../../../mle-core", default-features = false }
 p3-field = { git = "https://github.com/brevis-network/Plonky3.git", rev = "da6ca12c" }

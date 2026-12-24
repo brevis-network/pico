@@ -1,4 +1,4 @@
-//! The proof container: a minimal, versioned file plus the one entry point that can answer for it.
+//! The proof container: a minimal, versioned file plus the entry points that can answer for it.
 //!
 //! **Everything in the file is attacker input.** Two consequences decide the design, and both are
 //! the reason this container carries so little:
@@ -131,8 +131,9 @@ impl LoadedPayload {
 
 /// A proof read back from a file. Nothing on it has been verified.
 ///
-/// [`crate::Prover::verify_artifact`] is the only way to turn one into a [`Proof`], and the
-/// committed bytes are unreachable until it does.
+/// [`crate::Prover::verify_artifact`] turns one into a [`Proof`] of the prover's own program, and
+/// [`crate::Prover::verify_sub_proof`] a combine root of another program; there is no other way,
+/// and the committed bytes are unreachable until one of them does.
 pub struct ProofArtifact {
     pub(crate) log_stacked_height: usize,
     pub(crate) verify_keys: bool,
@@ -164,8 +165,9 @@ impl ProofArtifact {
         self.payload.phase()
     }
 
-    /// The program the file claims to attest to. A hint: the verification entry point compares it
-    /// against the program it holds and rejects a mismatch.
+    /// The program the file claims to attest to. A hint: [`crate::Prover::verify_artifact`]
+    /// compares it against the program it holds, and [`crate::Prover::verify_sub_proof`] against
+    /// the program the verified root attests to; both reject a mismatch.
     pub fn claimed_program_id(&self) -> ProgramId {
         self.program_id
     }

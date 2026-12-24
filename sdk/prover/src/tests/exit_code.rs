@@ -61,7 +61,12 @@ fn a_proved_bundle_carrying_a_non_zero_exit_code_is_refused() {
     assert!(is_refused(&err), "verify_artifact: got {err}");
 
     let err = prover
-        .prove_records(emulated.records, emulated.committed_bytes, Phase::Riscv)
+        .prove_records(
+            emulated.records,
+            emulated.committed_bytes,
+            Phase::Riscv,
+            &crate::prover::SubProofs::none(),
+        )
         .expect_err("nor may the prover return a proof of it");
     assert!(is_refused(&err), "prove_records: got {err}");
 }

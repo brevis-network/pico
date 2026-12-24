@@ -341,7 +341,7 @@ fn a_wrap_proof_gives_the_program_id_and_the_bundle_the_circuits_public_inputs()
 
 /// Chunks proved at once under the whitelist: a chunk that takes the catch-all shape needs about
 /// 200 GB.
-const WHITELIST_CONCURRENCY: usize = 2;
+pub(super) const WHITELIST_CONCURRENCY: usize = 2;
 
 /// `prove_evm` end to end under the whitelist the repo ships, and the bundle's two public inputs
 /// against the wrap circuit's, read off the same proof.
@@ -352,7 +352,6 @@ const WHITELIST_CONCURRENCY: usize = 2;
 #[test]
 #[ignore = "whitelist mode proved to wrap: tens of GB, a large machine's run"]
 fn prove_evm_under_the_shipped_whitelist() {
-    let (_, pinned) = shipped_whitelist();
     let mut prover = shipped_whitelist_builder()
         .concurrency(NonZeroUsize::new(WHITELIST_CONCURRENCY).expect("nonzero"))
         .build()
@@ -360,11 +359,25 @@ fn prove_evm_under_the_shipped_whitelist() {
     let bundle = prover
         .prove_evm(Stdin::from(&N))
         .expect("prove_evm under the shipped whitelist");
+    assert_is_fib_output(bundle.committed().as_bytes(), N);
+    assert_is_the_whitelists_wrap(&bundle, &prover, "evm_whitelist");
+}
+
+/// What every whitelist-mode `EvmBundle` must be, whichever guest it proves: a `Phase::Wrap` proof
+/// pinned to the shipped root, under the embed key and embed proof shape the soundness manifest
+/// records, whose two public inputs are the wrap circuit's, and which writes its two files.
+/// `scratch_tag` names the directory the files go to. Returns the SHA-256 of the constraints
+/// file: the `circuit_sha256` a gnark key set is made for and checked against.
+pub(super) fn assert_is_the_whitelists_wrap(
+    bundle: &EvmBundle,
+    prover: &crate::Prover,
+    scratch_tag: &str,
+) -> [u8; 32] {
+    let (_, pinned) = shipped_whitelist();
     assert!(bundle.proof().verify_keys());
     assert_eq!(bundle.proof().phase(), Phase::Wrap);
     assert_eq!(bundle.vk_root(), pinned);
     assert_eq!(bundle.program_id(), prover.program_id());
-    assert_is_fib_output(bundle.committed().as_bytes(), N);
 
     let Payload::Wrap { embed, .. } = &bundle.proof().payload else {
         panic!("prove_evm returns a Phase::Wrap proof");
@@ -434,7 +447,7 @@ fn prove_evm_under_the_shipped_whitelist() {
         be32(committed_values_digest)
     );
 
-    let dir = scratch_dir("evm_whitelist");
+    let dir = scratch_dir(scratch_tag);
     bundle.write_to(&dir).expect("write_to");
     for name in [WRAP_CONSTRAINTS_FILE, WRAP_WITNESS_FILE] {
         let len = std::fs::metadata(dir.join(name))
@@ -442,6 +455,7 @@ fn prove_evm_under_the_shipped_whitelist() {
             .len();
         assert!(len > 0, "{name} is empty");
     }
+    let circuit = sha256_of_file(&dir.join(WRAP_CONSTRAINTS_FILE));
 
     let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     println!(
@@ -449,4 +463,15 @@ fn prove_evm_under_the_shipped_whitelist() {
         hex(bundle.program_id().vkey_hash()),
         hex(bundle.committed_value_digest())
     );
+    println!("[evm] {WRAP_CONSTRAINTS_FILE} sha256={}", hex(circuit));
+    circuit
+}
+
+/// The SHA-256 of a file, read in pieces: a wrap constraints file is hundreds of megabytes.
+pub(super) fn sha256_of_file(path: &std::path::Path) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    hasher.finalize().into()
 }

@@ -158,6 +158,18 @@ pub enum ProveError {
     )]
     KeyNotWhitelisted { phase: Phase, missing: usize },
 
+    /// Under `verify_keys(true)`, a run was given sub-proofs and the deferred node's verifying key
+    /// is not a member of the loaded whitelist. The node has one key for every guest and every
+    /// sub-proof, the whitelist's deferred leaf, so its absence points at the artifact and not at
+    /// the guest. Reported after emulation, once the guest's claims are known to be the
+    /// sub-proofs, and before anything is proved.
+    #[error(
+        "the deferred node's verifying key is not in the whitelist, which has no deferred leaf \
+         for this binary: the artifact is stale, or the deferred program or the combine tier \
+         moved since it was built; rebuild it (`mle_build_vk_map`)"
+    )]
+    DeferredKeyNotWhitelisted,
+
     /// The whitelist artifact could not be loaded or rebuilt.
     #[error(transparent)]
     VkMap(#[from] VkMapError),
@@ -189,6 +201,13 @@ pub enum ProveError {
     /// of memory (a device error, a failed pipeline stage); restart the process to prove on the GPU
     /// again. A guest whose emulation fails is reported as on the CPU path, and does not poison the
     /// process.
+    ///
+    /// A root the pipeline does not accept is a failed stage, whatever the guest did to cause it.
+    /// A guest that commits `verify_pico_proof` claims in a run without sub-proofs is refused
+    /// before the pipeline starts ([`Self::SubProofsMissing`]) when it claims through `pico-sdk`
+    /// and commits the digest of its claims whole. Two kinds of guest are not refused there,
+    /// fail in the pipeline and poison the process: one that makes the claim ecall with code of
+    /// its own, and one whose halt commits only part of its deferred digest.
     #[cfg(feature = "cuda")]
     #[error("a previous GPU prove failed in this process; restart the process to prove again")]
     GpuPoisoned,
@@ -310,6 +329,48 @@ pub enum ProveError {
     #[error("the proof is not a complete root (flag_complete != 1)")]
     Incomplete,
 
+    /// A sub-proof handed to [`crate::Prover::prove_to_with_sub_proofs`] or
+    /// `Prover::prove_evm_with_sub_proofs` is not one a deferred node of this prover's tree can
+    /// verify. Reported before anything is emulated. `index` counts the sub-proofs from 0 in the
+    /// order given; [`crate::Prover::verify_sub_proof`], which takes one file, reports 0.
+    #[error("sub-proof {index} cannot be deferred to: {reason}")]
+    SubProofRefused {
+        index: usize,
+        reason: SubProofRefusal,
+    },
+
+    /// The guest claimed sub-proofs with `verify_pico_proof`, and the run was given none, so
+    /// nothing would back its claims and its root could not close. Reported after emulation and
+    /// before anything is proved, by a run that goes to [`Phase::Combine`] or past it. A `cuda`
+    /// build's GPU pipeline emulates while it proves, so a guest whose program holds `pico-sdk`'s
+    /// `verify_pico_proof` call is emulated once before the pipeline starts, and refused there.
+    #[error(
+        "the guest claims sub-proofs with verify_pico_proof (it committed the deferred digest \
+         {committed:?}) and the run was given none: prove it with `prove_to_with_sub_proofs` or \
+         `prove_evm_with_sub_proofs`, handing over the proofs it claims in the order of its calls"
+    )]
+    SubProofsMissing { committed: [u32; 8] },
+
+    /// Sub-proofs were given, and no chunk of the run committed a deferred digest: the guest
+    /// never ran the eight `COMMIT_DEFERRED_PROOFS` ecalls, which `pico-sdk`'s halt makes. A proof
+    /// of such a run checks none of the guest's `verify_pico_proof` claims, so it is refused
+    /// rather than proved as if the sub-proofs counted for something. Reported after emulation,
+    /// before anything is proved.
+    #[error(
+        "{sub_proofs} sub-proof(s) were given, and the guest committed no deferred digest: no \
+         chunk ran the eight COMMIT_DEFERRED_PROOFS ecalls, so its proof would check none of its \
+         verify_pico_proof claims. End the guest through pico-sdk's entrypoint, whose halt \
+         commits the digest"
+    )]
+    DeferredDigestNotCommitted { sub_proofs: usize },
+
+    /// The guest's `verify_pico_proof` claims are not the sub-proofs given, one claim for one
+    /// sub-proof in the order given: the deferred digest the guest committed is not the chain
+    /// over them, so the root could not close. `reason` names what differs. Reported after
+    /// emulation, before anything is proved.
+    #[error("the guest's verify_pico_proof claims are not the sub-proofs given: {reason}")]
+    ClaimsMismatch { reason: ClaimMismatch },
+
     /// Reading or writing a file failed.
     #[error("{context}: {source}")]
     Io {
@@ -399,6 +460,165 @@ impl ProveError {
             },
             other => Self::Gpu(other.to_string()),
         }
+    }
+}
+
+/// Why a proof cannot be used as a sub-proof ([`ProveError::SubProofRefused`]): what a deferred
+/// node requires of the proof it verifies (`docs/deferred.md`), checked on the host before
+/// anything is proved, so that the refusal is a sentence and not a node that does not prove.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SubProofRefusal {
+    /// It stops at another phase. A deferred node verifies the complete combine root, which
+    /// [`crate::Prover::prove`] returns; a compress proof attests to the same run under a key and
+    /// a layout the node does not take.
+    #[error(
+        "it is a {phase:?} proof, and a deferred node verifies a complete combine root only: \
+         prove the sub-program with `Prover::prove`"
+    )]
+    NotACombineRoot { phase: Phase },
+
+    /// It was proved in the other mode: outside whitelist mode for a whitelist-mode prover, where
+    /// nothing would authenticate its key, or in it for a prover that is not.
+    #[error("{}", other_mode(.sub_proof_verify_keys))]
+    OtherMode { sub_proof_verify_keys: bool },
+
+    /// It was proved under another whitelist. Each rebuild of the whitelist changes its root, so
+    /// a sub-proof made before one has to be proved again.
+    #[error(
+        "it was proved under the whitelist root {sub_proof:?}, and this prover's is {prover:?}: \
+         a sub-proof must be proved under the whitelist of the tree that consumes it"
+    )]
+    OtherWhitelistRoot {
+        sub_proof: [u32; 8],
+        prover: [u32; 8],
+    },
+
+    /// Its verifying key is not a member of this prover's whitelist.
+    #[error("its verifying key is not in this prover's whitelist")]
+    KeyNotWhitelisted,
+
+    /// It does not carry `flag_complete`, so it attests to a fragment of an execution.
+    #[error("it is not a complete root (flag_complete != 1)")]
+    Incomplete,
+
+    /// Its own guest claimed sub-proofs, and committed them. A deferred node requires its
+    /// sub-proof's deferred digest to be zero, so deferring goes one level only. The digest is
+    /// what is checked: a sub-program that claims and never commits its claims carries zero and
+    /// is not refused.
+    #[error(
+        "it claims sub-proofs itself (its deferred digest is {digest:?}), and a sub-proof may \
+         not defer: deferring goes one level only"
+    )]
+    Defers { digest: [u32; 8] },
+}
+
+/// How a guest's claims differ from the sub-proofs a run was given
+/// ([`ProveError::ClaimsMismatch`]). Claims and sub-proofs are counted from 0, the claims in the
+/// order of the guest's `verify_pico_proof` calls and the sub-proofs in the order given.
+///
+/// A sub-proof backs a claim of the program it proves and of the output it committed. To say
+/// which claim has no sub-proof, or which sub-proof no claim, the two lists are first held
+/// against each other without their order, each sub-proof standing for one claim; the order is
+/// named only when nothing else differs.
+///
+/// The guest commits one digest over all its claims, and the comparison that refuses a run is
+/// made on that digest. To name what differs, the claims themselves are read off the emulated
+/// run, and a reading is used only if it folds to the digest the guest committed, so a named
+/// reason is a fact about the run. Where the claims cannot be read so, the reason is
+/// [`Self::Unnamed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ClaimMismatch {
+    /// The guest made more claims than there are sub-proofs. Claim `index` is the first that
+    /// none of them backs, and `program` is the program it claims.
+    #[error(
+        "a sub-proof is missing: the guest made {claims} claim(s) and {sub_proofs} sub-proof(s) \
+         were given, and claim {index}, of the program {program}, is the first that none of \
+         them backs"
+    )]
+    MissingSubProof {
+        claims: usize,
+        sub_proofs: usize,
+        index: usize,
+        program: crate::prover::ProgramId,
+    },
+
+    /// There are more sub-proofs than the guest made claims. Sub-proof `index` is the first that
+    /// backs none of them.
+    #[error(
+        "a sub-proof is not claimed: the guest made {claims} claim(s) and {sub_proofs} \
+         sub-proof(s) were given, and sub-proof {index} is the first that backs none of the \
+         claims"
+    )]
+    ExtraSubProof {
+        claims: usize,
+        sub_proofs: usize,
+        index: usize,
+    },
+
+    /// The sub-proofs are the ones the guest claims, in another order. `index` is the first
+    /// place where the two orders differ.
+    #[error(
+        "the sub-proofs are in another order than the guest's claims: they are the proofs it \
+         claims, and sub-proof {index} is the first out of place"
+    )]
+    WrongOrder { index: usize },
+
+    /// As many sub-proofs as claims, and not the same ones. Claim `claim` is the first that no
+    /// sub-proof backs, and none of the sub-proofs left without a claim is of the program it
+    /// claims; sub-proof `sub_proof` is the first of those.
+    #[error(
+        "claim {claim} is of the program {claimed}, which no sub-proof left for it proves: \
+         sub-proof {sub_proof}, which backs no claim, is a proof of the program {proved}"
+    )]
+    AnotherProgram {
+        claim: usize,
+        sub_proof: usize,
+        claimed: crate::prover::ProgramId,
+        proved: crate::prover::ProgramId,
+    },
+
+    /// As many sub-proofs as claims, and not the same ones. Claim `claim` is the first that no
+    /// sub-proof backs, and sub-proof `sub_proof`, which backs no claim, is a proof of the
+    /// program it claims with another output: the SHA-256 claimed is not the one of the bytes
+    /// the sub-proof committed.
+    #[error(
+        "claim {claim} is of an output with SHA-256 {}, and sub-proof {sub_proof}, a proof of \
+         the program it claims, committed bytes with SHA-256 {}",
+        hex(.claimed),
+        hex(.committed)
+    )]
+    AnotherOutput {
+        claim: usize,
+        sub_proof: usize,
+        claimed: [u8; 32],
+        committed: [u8; 32],
+    },
+
+    /// The claims could not be read off the run (a guest that does not make them through
+    /// `pico-sdk`), so only the two digests are known: what the guest committed, and what the
+    /// chain over the `sub_proofs` sub-proofs given ends on.
+    #[error(
+        "it committed the deferred digest {committed:?}, and the chain over the {sub_proofs} \
+         sub-proof(s) given ends on {expected:?}"
+    )]
+    Unnamed {
+        committed: [u32; 8],
+        expected: [u32; 8],
+        sub_proofs: usize,
+    },
+}
+
+/// [`SubProofRefusal::OtherMode`]'s message, by the mode the sub-proof was proved in.
+fn other_mode(sub_proof_verify_keys: &bool) -> &'static str {
+    if *sub_proof_verify_keys {
+        "it was proved in whitelist mode, and this prover is not in it (verify_keys = false): \
+         prove the two in one mode"
+    } else {
+        "it was proved outside whitelist mode (verify_keys = false), and this prover is in it: \
+         nothing would authenticate the sub-proof's key. Prove the sub-program under the same \
+         whitelist"
     }
 }
 

@@ -2,7 +2,8 @@
 
 Guest programs for the Pico zkVM, with host programs that prove them. The fibonacci and tendermint
 hosts run on the host prover crate, `pico-prover`; the aggregator host drives the machines in
-`pico-vm` directly, because `pico-prover` has no entry point for deferred proofs. The fibonacci
+`pico-vm` directly, to show the tree a deferred proof is built from (`pico-prover` proves such a
+guest with `Prover::prove_to_with_sub_proofs`). The fibonacci
 guest can also be proved from the `cargo pico` CLI, and at the prover's defaults the fibonacci
 host's `verify` accepts the RISC-V proof file the CLI writes.
 

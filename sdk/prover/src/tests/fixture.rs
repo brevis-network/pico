@@ -93,6 +93,13 @@ pub(super) const POSEIDON2_ELF: &[u8] = include_bytes!(concat!(
     "/../../perf/bench_data/rv64/poseidon2-elf"
 ));
 
+/// The aggregator guest (`examples/aggregator/app`): it reads a list of program ids and a list of
+/// outputs, claims each pair with `verify_pico_proof(id, SHA-256(output))`, and commits both lists.
+pub(super) const AGGREGATOR_ELF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../perf/bench_data/rv64/aggregator-elf"
+));
+
 /// The smallest operating point that still proves a real chain: the whole run is one execution
 /// chunk, beside the memory-only records the deferred split adds.
 pub(super) const LOG_STACKED_HEIGHT: usize = 22;
