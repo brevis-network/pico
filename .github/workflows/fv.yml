@@ -1,0 +1,78 @@
+# Checks that the RISC-V chips pico-fv proves correct (github.com/brevis-network/pico-fv) are
+# still constrained here as its proofs assume. It extracts those chips' constraints at this commit
+# and compares them with the extraction the proofs are built on, on pico-fv's branch of the same
+# name (`dev` for `dev`, `main` for `main`). Red means a change the proofs do not cover yet; the
+# job summary names the chips. It is not a required check and never blocks a merge: pico-fv
+# repairs its proofs afterwards. The comparison itself is pico-fv's `scripts/ci/drift.py`, so it
+# changes there, not here.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - ".gitignore"
+      - "Makefile"
+      - "tools/**"
+      - ".claude/**"
+      - ".agent/**"
+  push:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - ".gitignore"
+      - "Makefile"
+      - "tools/**"
+      - ".claude/**"
+      - ".agent/**"
+  workflow_dispatch:
+
+name: FV
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extracted-chips:
+    name: CPU · FV extracted chips
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pico
+          # The comparison diffs the AIR builder against the tag pico-fv pins.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: brevis-network/pico-fv
+          # A pull request: its base branch; a push or a manual run: the branch itself.
+          ref: ${{ github.base_ref || github.ref_name }}
+          path: pico-fv
+          persist-credentials: false
+      # rustup reads the toolchain from pico-fv's extractor/rust-toolchain.toml.
+      - name: Toolchain
+        working-directory: pico-fv/extractor
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            pico-fv/extractor/target
+          key: fv-${{ runner.os }}-${{ hashFiles('pico-fv/extractor/Cargo.lock', 'pico-fv/extractor/rust-toolchain.toml', 'pico/Cargo.lock') }}
+          restore-keys: fv-${{ runner.os }}-
+      - name: Compare with pico-fv
+        run: python3 pico-fv/scripts/ci/drift.py --pico pico --strict
