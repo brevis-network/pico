@@ -221,6 +221,7 @@ pub fn run(cfg: &MleEthProofsConfig) {
             Some(BlockJob {
                 block,
                 stdin: request.stdin,
+                deferred: None,
             }),
         );
 

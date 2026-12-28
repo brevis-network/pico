@@ -23,8 +23,8 @@
 //! whitelist-mode proofs are opt-in for their cost, as every whitelist-mode proof of this crate
 //! is. Run them with
 //! `cargo test --release -p pico-prover -- --ignored --test-threads=1 --nocapture tests::deferred`,
-//! and with `--features cuda` on a GPU host, where the sub-proofs come from the GPU pipeline and
-//! the run that takes them proves its deferred nodes on the CPU.
+//! and with `--features cuda` on a GPU host, where the whitelist-mode runs go through the GPU
+//! pipeline, their deferred nodes among them.
 
 use std::sync::Arc;
 
@@ -36,17 +36,22 @@ use pico_vm::{
 };
 use sha2::{Digest, Sha256};
 
-use super::fixture::{
-    assert_is_fib_output, builder, fib_program, scratch_dir, shipped_whitelist,
-    shipped_whitelist_builder, whitelist_builder, whitelist_builder_with_map, AGGREGATOR_ELF,
-    FIB_ELF, LOG_STACKED_HEIGHT, N, SMALL_LOG_STACKED_HEIGHT,
+use super::{
+    assembled::{guest, whole, Step},
+    fixture::{
+        assert_is_fib_output, builder, fib_program, scratch_dir, shipped_whitelist,
+        shipped_whitelist_builder, whitelist_builder, whitelist_builder_with_map, AGGREGATOR_ELF,
+        FIB_ELF, LOG_STACKED_HEIGHT, N, SMALL_CHUNK, SMALL_LOG_STACKED_HEIGHT,
+    },
 };
 use crate::{
     artifact::ProofArtifact,
     binding,
     phase::Phase,
     proof::{Payload, Proof},
-    prover::{compare_claims, name_mismatch, ProgramId, ProverBuilder},
+    prover::{
+        compare_claims, name_mismatch, refused_for_claims, ProgramId, ProverBuilder, SubProofs,
+    },
     types::Kb,
     ClaimMismatch, ProveError, Prover, Stdin, SubProofRefusal,
 };
@@ -55,10 +60,10 @@ const ZERO: [u32; 8] = [0; 8];
 
 /// One `verify_pico_proof` call of the aggregator guest: a program, and the bytes it says the
 /// program committed.
-type Claim = ([u32; 8], Vec<u8>);
+pub(super) type Claim = ([u32; 8], Vec<u8>);
 
 /// The claim `proof` backs.
-fn claim(proof: &Proof) -> Claim {
+pub(super) fn claim(proof: &Proof) -> Claim {
     (
         proof.program_id().as_words(),
         proof.committed().as_bytes().to_vec(),
@@ -66,7 +71,7 @@ fn claim(proof: &Proof) -> Claim {
 }
 
 /// The aggregator guest's input for `claims`: the list of program ids, then the list of outputs.
-fn aggregator_stdin(claims: &[Claim]) -> Stdin {
+pub(super) fn aggregator_stdin(claims: &[Claim]) -> Stdin {
     let ids: Vec<[u32; 8]> = claims.iter().map(|(id, _)| *id).collect();
     let outputs: Vec<Vec<u8>> = claims.iter().map(|(_, output)| output.clone()).collect();
     let mut stdin = Stdin::new();
@@ -76,7 +81,7 @@ fn aggregator_stdin(claims: &[Claim]) -> Stdin {
 
 /// The deferred digest of a guest that makes `claims`, in that order: from zero, one step
 /// `H(digest ‖ program id ‖ SHA-256(output))` per claim.
-fn fold(claims: &[Claim]) -> [u32; 8] {
+pub(super) fn fold(claims: &[Claim]) -> [u32; 8] {
     claims
         .iter()
         .fold([Kb::ZERO; 8], |digest, (id, output)| {
@@ -88,7 +93,7 @@ fn fold(claims: &[Claim]) -> [u32; 8] {
 
 /// The deferred chain as a recursion proof publishes it.
 #[derive(Debug, PartialEq, Eq)]
-struct Chain {
+pub(super) struct Chain {
     /// The digest the guest committed, as the tree took it from the committing chunk.
     guest: [u32; 8],
     /// The chain's two ends. A complete root requires `start` zero and `end` equal to `guest`.
@@ -111,7 +116,7 @@ fn chain_in(pv_sets: &[Vec<Kb>]) -> Chain {
 }
 
 /// The chain a combine root or a compress proof carries.
-fn chain_of(proof: &Proof) -> Chain {
+pub(super) fn chain_of(proof: &Proof) -> Chain {
     let (Payload::Combine(proved) | Payload::Compress(proved)) = &proof.payload else {
         panic!(
             "a {} proof is neither a root nor a compress proof",
@@ -122,7 +127,7 @@ fn chain_of(proof: &Proof) -> Chain {
 }
 
 /// A chain that closed on `claims`: from zero to the guest's digest, which is their fold.
-fn closed_on(claims: &[Claim]) -> Chain {
+pub(super) fn closed_on(claims: &[Claim]) -> Chain {
     Chain {
         guest: fold(claims),
         start: ZERO,
@@ -164,27 +169,29 @@ fn root_public_values(proof: &mut Proof) -> &mut [Kb] {
 /// `elf` with the eight `COMMIT_DEFERRED_PROOFS` ecalls of its halt turned into
 /// `VERIFY_PICO_PROOF` ones, which do nothing: a guest that commits its output and halts with
 /// exit code 0, and never commits its deferred digest.
-///
-/// `pico-sdk`'s halt loads the syscall number with `li t0, 0x1a` once per digest word, and nothing
-/// else in the guest does, so the eight instructions are found by their encoding.
 fn without_deferred_commit(elf: &[u8]) -> Vec<u8> {
+    // `li t0, 0x1b`.
+    without_commits(elf, 0x1a, (0x1b << 20) | 0x293)
+}
+
+/// `elf` with the eight ecalls `syscall` of its halt, one per word of a digest, made with
+/// `replacement` in the place of the instruction that loads the syscall number. `pico-sdk`'s halt
+/// loads it with `li t0, syscall`, which nothing else in the guest does, so the eight are found by
+/// their encoding.
+pub(super) fn without_commits(elf: &[u8], syscall: u32, replacement: u32) -> Vec<u8> {
     // `addi t0, zero, imm`: the immediate in the top twelve bits, over `0x293`.
-    const fn li_t0(syscall: u32) -> [u8; 4] {
-        ((syscall << 20) | 0x293).to_le_bytes()
-    }
-    const COMMIT_DEFERRED_PROOFS: [u8; 4] = li_t0(0x1a);
-    const VERIFY_PICO_PROOF: [u8; 4] = li_t0(0x1b);
+    let load = ((syscall << 20) | 0x293).to_le_bytes();
     let mut patched = elf.to_vec();
     let mut sites = 0;
     for word in patched.as_chunks_mut::<4>().0 {
-        if *word == COMMIT_DEFERRED_PROOFS {
-            *word = VERIFY_PICO_PROOF;
+        if *word == load {
+            *word = replacement.to_le_bytes();
             sites += 1;
         }
     }
     assert_eq!(
         sites, 8,
-        "the guest's halt does not commit its deferred digest in eight `li t0, 0x1a` ecalls"
+        "the guest's halt does not commit a digest in eight `li t0, {syscall:#x}` ecalls"
     );
     patched
 }
@@ -816,9 +823,8 @@ fn the_guests_claims_are_read_off_the_run() {
 }
 
 /// What a `cuda` build runs before it hands a whitelist-mode run without sub-proofs to the GPU
-/// pipeline, which could only fail on a guest's claims at its root and poison the process: a guest
-/// whose program can claim through `pico-sdk` is emulated first, and refused if it commits claims.
-/// A guest whose program cannot is not emulated at all.
+/// pipeline: a guest whose program can claim through `pico-sdk` is emulated first, and refused if
+/// it commits claims. A guest whose program cannot is not emulated at all.
 #[test]
 fn a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start() {
     let small = |elf: &[u8]| Prover::builder(elf).log_stacked_height(SMALL_LOG_STACKED_HEIGHT);
@@ -828,7 +834,7 @@ fn a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start() 
     // guest cannot read, would fail.
     let fib = small(FIB_ELF).build().expect("fib prover");
     assert!(!binding::has_claim_site(&fib_program()));
-    fib.refuse_unbacked_claims(&Stdin::new())
+    fib.precheck_claims(&Stdin::new(), &SubProofs::none(), false)
         .expect("a guest that cannot claim is not emulated");
 
     for (path, prover) in [
@@ -840,7 +846,7 @@ fn a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start() 
     ] {
         let prover = prover.expect("aggregator prover");
         let err = prover
-            .refuse_unbacked_claims(&aggregator_stdin(&made))
+            .precheck_claims(&aggregator_stdin(&made), &SubProofs::none(), false)
             .expect_err("the guest commits a claim");
         assert!(
             matches!(err, ProveError::SubProofsMissing { committed } if committed == fold(&made)),
@@ -849,10 +855,10 @@ fn a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start() 
         // The same guest without claims goes on to the pipeline, and so does an input it fails
         // on, as the failure of its emulation.
         prover
-            .refuse_unbacked_claims(&aggregator_stdin(&[]))
+            .precheck_claims(&aggregator_stdin(&[]), &SubProofs::none(), false)
             .unwrap_or_else(|err| panic!("{path}: a guest that claims nothing: {err}"));
         let err = prover
-            .refuse_unbacked_claims(&Stdin::new())
+            .precheck_claims(&Stdin::new(), &SubProofs::none(), false)
             .expect_err("the guest reads two elements");
         assert!(
             format!("{err}").contains("read past the end of stdin"),
@@ -865,8 +871,242 @@ fn a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start() 
     small(&without_deferred_commit(AGGREGATOR_ELF))
         .build()
         .expect("prover of the guest that never commits its deferred digest")
-        .refuse_unbacked_claims(&aggregator_stdin(&made))
+        .precheck_claims(&aggregator_stdin(&made), &SubProofs::none(), false)
         .expect("no chunk committed a deferred digest");
+}
+
+/// What a `cuda` build runs ahead of the GPU pipeline for a run given sub-proofs refuses what the
+/// host path refuses, by the same names ([`a_run_that_cannot_close_is_refused_before_proving`]),
+/// and lets the run through whose claims are its sub-proofs.
+#[test]
+fn claims_that_are_not_the_sub_proofs_are_refused_before_the_gpu_pipeline_would_start() {
+    let mut prover = small_aggregator_builder().build().expect("aggregator");
+    let root = |word| root_without_a_proof([word; 8], b"an output", false, ZERO);
+    let (first, second) = (root(11), root(12));
+    let made = [claim(&first), claim(&second)];
+    let check = |prover: &Prover, claims: &[Claim], given: &[&Proof], on_chain| {
+        let sub_proofs = prover
+            .admit_sub_proofs(given.iter().copied(), Phase::Combine)
+            .expect("complete roots of this mode");
+        prover.precheck_claims(&aggregator_stdin(claims), &sub_proofs, on_chain)
+    };
+    let mismatch = |claims: &[Claim], given: &[&Proof], expected| {
+        let err = check(&prover, claims, given, false).expect_err("not the guest's claims");
+        assert!(
+            matches!(err, ProveError::ClaimsMismatch { reason } if reason == expected),
+            "expected {expected:?}, got {err}"
+        );
+    };
+
+    for on_chain in [false, true] {
+        check(&prover, &made, &[&first, &second], on_chain).expect("the guest's claims, in order");
+    }
+    mismatch(
+        &made,
+        &[&first],
+        ClaimMismatch::MissingSubProof {
+            claims: 2,
+            sub_proofs: 1,
+            index: 1,
+            program: ProgramId::from_words([12; 8]),
+        },
+    );
+    mismatch(
+        &made[..1],
+        &[&first, &second],
+        ClaimMismatch::ExtraSubProof {
+            claims: 1,
+            sub_proofs: 2,
+            index: 1,
+        },
+    );
+    mismatch(
+        &made,
+        &[&second, &first],
+        ClaimMismatch::WrongOrder { index: 0 },
+    );
+    // A guest that claims nothing commits the zero digest whole.
+    mismatch(
+        &[],
+        &[&first],
+        ClaimMismatch::ExtraSubProof {
+            claims: 0,
+            sub_proofs: 1,
+            index: 0,
+        },
+    );
+
+    // A run too long to be kept whole is refused all the same, without a name for what differs.
+    prover.most_cycles_to_name = 0;
+    let err = check(&prover, &made, &[&second, &first], false).expect_err("in another order");
+    let (committed, expected) = (fold(&made), fold(&[made[1].clone(), made[0].clone()]));
+    assert!(
+        matches!(err, ProveError::ClaimsMismatch {
+            reason: ClaimMismatch::Unnamed { committed: c, expected: e, sub_proofs: 2 }
+        } if c == committed && e == expected),
+        "got {err}"
+    );
+
+    let silent = Prover::builder(&without_deferred_commit(AGGREGATOR_ELF))
+        .log_stacked_height(SMALL_LOG_STACKED_HEIGHT)
+        .build()
+        .expect("prover of the guest that never commits its deferred digest");
+    let err = check(&silent, &made, &[&first, &second], false).expect_err("no digest committed");
+    assert!(
+        matches!(
+            err,
+            ProveError::DeferredDigestNotCommitted { sub_proofs: 2 }
+        ),
+        "got {err}"
+    );
+}
+
+/// A digest seen to differ is refused even if the reading of the whole run that is to name what
+/// differs finds nothing wrong, which no run is known to do: hence the stand-in for it. That
+/// `precheck_claims` refuses by this function is not shown here.
+#[test]
+fn claims_seen_to_differ_are_refused_whatever_the_whole_run_shows() {
+    let (committed, expected) = ([1; 8], [2; 8]);
+    let err = refused_for_claims(Ok(()), committed, expected, 3);
+    assert!(
+        matches!(err, ProveError::ClaimsMismatch {
+            reason: ClaimMismatch::Unnamed { committed: c, expected: e, sub_proofs: 3 }
+        } if c == committed && e == expected),
+        "got {err}"
+    );
+    let named = Err(ProveError::DeferredDigestNotCommitted { sub_proofs: 3 });
+    let err = refused_for_claims(named, committed, expected, 3);
+    assert!(
+        matches!(err, ProveError::DeferredDigestNotCommitted { .. }),
+        "a name found for what differs is the one given; got {err}"
+    );
+}
+
+/// `prove_evm` names a guest that never commits its output before anything else it finds, as the
+/// host path does, where a `cuda` build emulates the guest ahead of the GPU pipeline anyway: given
+/// the sub-proofs it claims, and given none.
+#[cfg(feature = "multi-field-transcript")]
+#[test]
+fn a_guest_without_output_is_refused_for_that_ahead_of_its_claims() {
+    let prover = Prover::builder(&super::evm::without_commit(AGGREGATOR_ELF))
+        .log_stacked_height(SMALL_LOG_STACKED_HEIGHT)
+        .build()
+        .expect("prover of the guest that never commits its output");
+    let root = root_without_a_proof([11; 8], b"an output", false, ZERO);
+    let made = [claim(&root)];
+    for given in [&[][..], &[&root][..]] {
+        let sub_proofs = prover
+            .admit_sub_proofs(given.iter().copied(), Phase::Wrap)
+            .expect("complete roots of this mode");
+        let check =
+            |on_chain| prover.precheck_claims(&aggregator_stdin(&made), &sub_proofs, on_chain);
+        let err = check(true).expect_err("the guest commits no output");
+        assert!(
+            matches!(err, ProveError::EvmNoCommittedDigest),
+            "{} given: got {err}",
+            given.len()
+        );
+        // Off the on-chain path no output is no error, and the claims decide.
+        match check(false) {
+            Err(ProveError::SubProofsMissing { .. }) if given.is_empty() => {}
+            Ok(()) if !given.is_empty() => {}
+            other => panic!("{} given: got {other:?}", given.len()),
+        }
+    }
+}
+
+/// The root adds the chunks' deferred digests up. So a guest that commits the digest of its claims
+/// in two chunks cannot be proved, and is refused ahead of the GPU pipeline, while a zero digest in
+/// an earlier chunk changes nothing. A zero one in a later chunk is refused too, of the output's
+/// digest as of the claims': the emulator holds a digest once it is written, so that chunk's public
+/// values are not what its ecalls committed, and it does not prove. Guests assembled for it:
+/// `pico-sdk`'s halt commits once.
+#[test]
+fn a_digest_committed_in_two_chunks_is_refused_before_the_gpu_pipeline_would_start() {
+    let root = root_without_a_proof([11; 8], b"an output", false, ZERO);
+    let digest = fold(&[claim(&root)]);
+    let (claims, zero) = (whole(digest), whole(ZERO));
+    let check_steps = |commits: Vec<Step>| {
+        let committing_chunks = commits.len();
+        let steps: Vec<Step> = commits
+            .into_iter()
+            .flat_map(|commit| [commit, Step::Spin(2 * SMALL_CHUNK)])
+            .collect();
+        let prover = Prover::builder(&guest(&steps))
+            .log_stacked_height(SMALL_LOG_STACKED_HEIGHT)
+            .chunk_size(SMALL_CHUNK)
+            .build()
+            .expect("prover of an assembled guest");
+        // Each run of commits is in a chunk of its own, or the case shows nothing.
+        let records = prover.emulate(Stdin::new()).expect("emulation").records;
+        let committing = records.iter().filter(|record| {
+            record.is_cpu_chunk
+                && pico_vm::chips::chips::riscv_ecall::traces::commit_tally(record).0 > 0
+        });
+        assert_eq!(committing.count(), committing_chunks);
+        pico_vm::mle::ledger::drop_records(records);
+        let sub_proofs = prover
+            .admit_sub_proofs([&root], Phase::Combine)
+            .expect("a complete root");
+        prover.precheck_claims(&Stdin::new(), &sub_proofs, false)
+    };
+    let check = |commits: &[&[(u32, u32)]]| {
+        check_steps(
+            commits
+                .iter()
+                .map(|words| Step::CommitDeferred(words))
+                .collect(),
+        )
+    };
+    let refused = |outcome: Result<(), ProveError>, why: &str| {
+        let err = outcome.expect_err("a second digest after it");
+        assert!(
+            matches!(&err, ProveError::UnprovableCommits(reason) if reason.contains(why)),
+            "expected {why}, got {err}"
+        );
+    };
+
+    check(&[&claims]).expect("the digest of the claims, once");
+    check(&[&zero, &claims]).expect("a zero digest before it");
+    refused(check(&[&claims, &claims]), "2 chunks of the run");
+    refused(
+        check(&[&claims, &zero]),
+        "not the one the run's public values hold for it: zeros after another",
+    );
+    refused(
+        check_steps(vec![
+            Step::CommitOutput(&claims),
+            Step::CommitDeferred(&claims),
+            Step::CommitOutput(&zero),
+        ]),
+        "not the one the run's public values hold for it: zeros after another",
+    );
+    // In part, in two halves in two chunks, and with a word committed again after all eight, which
+    // leaves the digest of the claims in the run's public values.
+    let again: Vec<_> = claims.iter().chain(&claims[..1]).copied().collect();
+    for commits in [
+        &[&claims[..5]][..],
+        &[&claims[..4], &claims[4..]],
+        &[&again],
+    ] {
+        let err = check(commits).expect_err("no chunk commits a whole digest");
+        assert!(
+            matches!(
+                err,
+                ProveError::DeferredDigestNotCommitted { sub_proofs: 1 }
+            ),
+            "got {err}"
+        );
+    }
+    let mut other = digest;
+    other[0] ^= 1;
+    let err = check(&[&whole(other)]).expect_err("another digest than the sub-proof's");
+    assert!(
+        matches!(err, ProveError::ClaimsMismatch {
+            reason: ClaimMismatch::Unnamed { committed, expected, sub_proofs: 1 }
+        } if committed == other && expected == digest),
+        "got {err}"
+    );
 }
 
 /// The operands of a `VERIFY_PICO_PROOF` ecall are the guest's, so the reader of its claims must
@@ -1288,7 +1528,7 @@ fn whitelist_mode_refuses_by_name_on_both_entry_points_without_proving() {
         matches!(err, ProveError::SubProofsMissing { committed } if committed == fold(&once)),
         "got {err}"
     );
-    // And to the two phases a `cuda` build sends to the GPU pipeline, where the refusal is the
+    // And to two of the phases a `cuda` build proves on the GPU pipeline, where the refusal is the
     // emulation ahead of it.
     for phase in [Phase::Combine, Phase::Compress] {
         let err = prover
@@ -1300,6 +1540,8 @@ fn whitelist_mode_refuses_by_name_on_both_entry_points_without_proving() {
         );
     }
     assert_eq!(prover.runs_proved(), 0, "a refused run was proved");
+    #[cfg(feature = "cuda")]
+    assert_eq!(prover.pipeline_runs(), 0, "a refused run was proved");
 
     // What a file may hold, none of which becomes a `Proof`.
     let from_file = |proof: Proof| {
@@ -1385,12 +1627,12 @@ fn a_guest_that_never_commits_its_deferred_digest_proves_with_its_claim_unchecke
 const WHITELIST_MARKER: &str =
     "[deferred] a root over deferred nodes compressed and passed the standalone verifier";
 
-fn shipped_aggregator_builder() -> ProverBuilder {
+pub(super) fn shipped_aggregator_builder() -> ProverBuilder {
     Prover::builder(AGGREGATOR_ELF).shipped_whitelist()
 }
 
 /// `pico_verifier::verify_compress` on a compress proof of `prover`'s program.
-fn verify_compress_standalone(prover: &Prover, proof: &Proof) -> Result<(), String> {
+pub(super) fn verify_compress_standalone(prover: &Prover, proof: &Proof) -> Result<(), String> {
     let (envelope, committed) = proof.export_compress_v5().expect("the compress envelope");
     let bundle = prover.vk_bundle().expect("the VK bundle");
     pico_verifier::verify_compress(&bundle, &envelope, &committed).map_err(|e| e.to_string())
@@ -1654,6 +1896,8 @@ fn under_the_whitelist_sub_proofs_from_files_prove_to_compress_and_verify_standa
         "got {err}"
     );
     assert_eq!(under_other.runs_proved(), 0);
+    #[cfg(feature = "cuda")]
+    assert_eq!(under_other.pipeline_runs(), 0);
     drop(under_other);
 
     // --- The claims against the sub-proofs, as outside whitelist mode: refused before proving.
@@ -1677,7 +1921,7 @@ fn under_the_whitelist_sub_proofs_from_files_prove_to_compress_and_verify_standa
         ClaimMismatch::WrongOrder { index: 0 },
         "the sub-proofs in another order than the claims",
     );
-    // The same claims and no sub-proof, to the two phases a `cuda` build sends to the GPU
+    // The same claims and no sub-proof, to two of the phases a `cuda` build proves on the GPU
     // pipeline. There the refusal is the emulation ahead of the pipeline, and the run without
     // sub-proofs that ends this test shows the process still proves on the GPU after it.
     for phase in [Phase::Combine, Phase::Compress] {
@@ -1690,6 +1934,8 @@ fn under_the_whitelist_sub_proofs_from_files_prove_to_compress_and_verify_standa
         );
     }
     assert_eq!(prover.runs_proved(), 0, "a refused run was proved");
+    #[cfg(feature = "cuda")]
+    assert_eq!(prover.pipeline_runs(), 0, "a refused run was proved");
 
     // --- The run that matches, to compress: one root from its envelope, one from its container.
     let mut run = prover
@@ -1775,7 +2021,72 @@ fn under_the_whitelist_sub_proofs_from_files_prove_to_compress_and_verify_standa
     verify_compress_standalone(&prover, &plain)
         .expect("the standalone verifier accepts the run without sub-proofs");
 
+    // A `cuda` build proved both, and nothing else, on the pipeline.
+    #[cfg(feature = "cuda")]
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (2, 0));
+
     println!("{WHITELIST_MARKER}");
+}
+
+/// Under the shipped whitelist, one prover proves a run without sub-proofs, one with a single
+/// sub-proof, whose node is all there is to its chain, and one without again: each closes on its
+/// own chain, so nothing of a run with sub-proofs is left for the next.
+#[test]
+#[ignore = "whitelist mode pads every chip to its catch-all height: minutes and tens of GB"]
+fn runs_with_and_without_a_sub_proof_follow_each_other_on_one_prover() {
+    pico_vm::machine::logger::setup_logger();
+    let leaf = shipped_whitelist_builder()
+        .build()
+        .expect("fib prover")
+        .prove(Stdin::from(&N))
+        .expect("fib's root");
+    let once = [claim(&leaf)];
+    let mut prover = shipped_aggregator_builder()
+        .build()
+        .expect("aggregator prover");
+    for (claims, given) in [(&[][..], &[][..]), (&once, &[&leaf]), (&[], &[])] {
+        let proof = prover
+            .prove_to_with_sub_proofs(
+                aggregator_stdin(claims),
+                Phase::Compress,
+                given.iter().copied(),
+            )
+            .expect("a guest given the sub-proofs it claims");
+        assert_eq!(chain_of(&proof), closed_on(claims));
+        assert!(proof.chunk_count().is_some() && proof.misaligned_accesses().is_some());
+        verify_compress_standalone(&prover, &proof).expect("the standalone verifier accepts it");
+    }
+    #[cfg(feature = "cuda")]
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (3, 0));
+}
+
+/// Under the shipped whitelist, a guest proves that commits a zero deferred digest in one chunk
+/// and the digest of its claims in another: the root adds the two up.
+#[test]
+#[ignore = "whitelist mode pads every chip to its catch-all height: minutes and tens of GB"]
+fn a_zero_digest_beside_the_digest_of_the_claims_proves() {
+    pico_vm::machine::logger::setup_logger();
+    let leaf = shipped_whitelist_builder()
+        .build()
+        .expect("fib prover")
+        .prove(Stdin::from(&N))
+        .expect("fib's root");
+    let once = [claim(&leaf)];
+    let (zero, claims) = (whole(ZERO), whole(fold(&once)));
+    let mut prover = Prover::builder(&guest(&[
+        Step::CommitDeferred(&zero),
+        Step::Spin(2 * SMALL_CHUNK),
+        Step::CommitDeferred(&claims),
+    ]))
+    .shipped_whitelist()
+    .chunk_size(SMALL_CHUNK)
+    .build()
+    .expect("prover of the assembled guest");
+    let proof = prover
+        .prove_to_with_sub_proofs(Stdin::new(), Phase::Compress, [&leaf])
+        .expect("the two digests come to the sub-proof's");
+    assert_eq!(chain_of(&proof), closed_on(&once));
+    verify_compress_standalone(&prover, &proof).expect("the standalone verifier accepts it");
 }
 
 /// The wrap path under the shipped whitelist, as far as `tests::evm` takes a guest without
@@ -1830,6 +2141,8 @@ fn prove_evm_with_sub_proofs_under_the_shipped_whitelist() {
     let leaf = run.pop().expect("a run to wrap goes past combine");
     assert_eq!(plain.phase(), Phase::Wrap);
     assert_eq!(leaf.phase(), Phase::Combine);
+    #[cfg(feature = "cuda")]
+    assert_eq!((fib.pipeline_runs(), fib.runs_proved()), (1, 0));
     let plain_dir = out.join("plain");
     std::fs::create_dir_all(&plain_dir).expect("the directory of the plain run's files");
     plain
@@ -1896,6 +2209,8 @@ fn prove_evm_with_sub_proofs_under_the_shipped_whitelist() {
     assert_eq!(chain_in(&embed.0.public_values), closed_on(&once));
 
     // One circuit for both runs, and a witness each.
+    #[cfg(feature = "cuda")]
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (1, 0));
     let deferred_dir = out.join("deferred");
     bundle.write_to(&deferred_dir).expect("write_to");
     write_inputs(
@@ -1926,12 +2241,13 @@ fn prove_evm_with_sub_proofs_under_the_shipped_whitelist() {
 /// How many sub-proofs the large tree takes.
 const MANY: usize = 64;
 
-/// A tree with many deferred nodes: one root of fib claimed 64 times. With the global LogUp's
-/// nodes and the chunks' leaves around them the tree has layers of odd size, whose last node goes
-/// up unpaired (`RUST_LOG=info` prints each layer's size). The proof closes on the 64 claims, and
-/// the standalone verifier accepts its compress proof.
+/// A tree with many deferred nodes: one root of fib claimed 64 times. In the CPU build, with the
+/// global LogUp's nodes and the chunks' leaves around them, the tree has layers of odd size, whose
+/// last node goes up unpaired (`RUST_LOG=info` prints each layer's size); a `cuda` build reduces
+/// the 64 to one node on their own. The proof closes on the 64 claims, and the standalone verifier
+/// accepts its compress proof.
 #[test]
-#[ignore = "whitelist mode, and 64 deferred nodes proved one after another: a quarter of an hour"]
+#[ignore = "whitelist mode, and 64 deferred nodes: a large machine's run"]
 fn a_tree_of_sixty_four_deferred_nodes_proves_and_verifies_standalone() {
     pico_vm::machine::logger::setup_logger();
     let leaf = shipped_whitelist_builder()
@@ -1970,6 +2286,8 @@ fn a_tree_of_sixty_four_deferred_nodes_proves_and_verifies_standalone() {
     assert_eq!(chain_of(&proof), closed_on(&claims));
     verify_compress_standalone(&prover, &proof)
         .expect("the standalone verifier accepts a compress proof over 64 deferred nodes");
+    #[cfg(feature = "cuda")]
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (1, 0));
     println!(
         "[deferred] {MANY} deferred nodes: {} chunk proof(s), deferred digest {:?}",
         proof.chunk_count().expect("a proved run counts its chunks"),

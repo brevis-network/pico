@@ -23,7 +23,9 @@ use pico_vm::{
 use pico_vm::emulator::stdin::EmulatorStdin;
 
 #[cfg(feature = "cuda")]
-use super::{config::Step, run_step, BlockJob, MleSingleNodeConfig, RootProofExport};
+use super::{
+    config::Step, run_step, BlockJob, DeferredSubProofs, MleSingleNodeConfig, RootProofExport,
+};
 
 /// The program and whitelist a [`prove`] call proves under, carried on the single-node config.
 #[derive(Clone)]
@@ -118,11 +120,13 @@ pub enum EmbedError {
     },
     /// The history slots could not be pinned, or this process pinned another count already.
     EventPoolPin(String),
-    /// A pipeline setting in the environment does not parse.
+    /// A pipeline setting in the environment does not parse, or the run cannot be made as it is
+    /// asked for: sub-proofs on two machines, or an empty list of them. Nothing was started.
     BadSetting(String),
     NoRoot,
-    /// The guest's emulation failed, or the emulator panicked (a host-side emulator bug
-    /// included). The run was drained, and the process can prove again.
+    /// The guest's emulation failed, the emulator panicked (a host-side emulator bug included), or
+    /// a chunk was refused before it was proved: for its shape, for the run's cross-chunk rows, or
+    /// for the digests it commits. The run was drained, and the process can prove again.
     Guest(super::GuestFailure),
     /// A card ran out of memory. The run was drained and the process can prove again; a smaller
     /// guest, or a larger card, proves.
@@ -247,6 +251,11 @@ pub struct EmbeddedProof {
     /// The bytes the guest committed; the root's `committed_value_digest` binds them.
     pub committed: Vec<u8>,
     pub cycles: u64,
+    /// The chunk proofs under the root, one per emulation record.
+    pub chunks: usize,
+    /// The guest's misaligned loads and stores outside unconstrained blocks, as the emulation
+    /// counted them; no proof binds it.
+    pub misaligned_accesses: u64,
 }
 
 /// Set once a pipeline run fails other than by its guest or a card running out of memory (a device
@@ -254,22 +263,37 @@ pub struct EmbeddedProof {
 #[cfg(feature = "cuda")]
 static POISONED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether every later [`prove`] in this process returns [`EmbedError::Poisoned`]: for a caller
+/// with work of its own to do before it calls.
+#[cfg(feature = "cuda")]
+pub fn poisoned() -> bool {
+    POISONED.load(Ordering::Acquire)
+}
+
 /// Proves `program` on `stdin` to one complete whitelist-mode root on all visible cards, and
 /// verifies it with the apex before returning. One call at a time per process. A guest whose
-/// emulation fails, with a chunk refused as [`super::GuestFailure::CatchAllShape`], or past the
-/// global LogUp's real-row limit ([`super::GuestFailure::TooManyGlobalRows`]), returns
+/// emulation fails, with a chunk refused as [`super::GuestFailure::CatchAllShape`], past the
+/// global LogUp's real-row limit ([`super::GuestFailure::TooManyGlobalRows`]), or with a chunk
+/// whose commits cannot be proved ([`super::GuestFailure::Commit`]), returns
 /// [`EmbedError::Guest`] and leaves the process able to prove; so does a run a card ran out of
 /// memory in, as [`EmbedError::OutOfMemory`], once the drain left every card healthy, no history
 /// slot held and the cards' pools where the run found them ([`recoverable`]). After any
 /// other failed run every later call returns [`EmbedError::Poisoned`].
 ///
+/// `deferred` are the sub-proofs of a run whose guest claims any. The caller has held the guest's
+/// claims against them, and the deferred node's key against the whitelist.
+///
 /// The memory tier is latched as [`init_memory_tier`] does; a caller that emulates before its
 /// first call should run that first.
 #[cfg(feature = "cuda")]
-pub fn prove(program: EmbeddedProgram, stdin: EmulatorStdin) -> Result<EmbeddedProof, EmbedError> {
+pub fn prove(
+    program: EmbeddedProgram,
+    stdin: EmulatorStdin,
+    deferred: Option<DeferredSubProofs>,
+) -> Result<EmbeddedProof, EmbedError> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    if POISONED.load(Ordering::Acquire) {
+    if poisoned() {
         return Err(EmbedError::Poisoned);
     }
 
@@ -281,6 +305,11 @@ pub fn prove(program: EmbeddedProgram, stdin: EmulatorStdin) -> Result<EmbeddedP
     super::global_logup_group_len_setting().map_err(EmbedError::BadSetting)?;
     host_memory::host_mem_setting().map_err(EmbedError::BadSetting)?;
     pico_vm::mle::inject::validate().map_err(EmbedError::BadSetting)?;
+    super::refuse_deferred_run(
+        deferred.as_ref().map(|d| d.roots.len()),
+        super::mle_two_machine_requested(),
+    )
+    .map_err(EmbedError::BadSetting)?;
     let gpus = init_memory_tier()?;
     pico_vm::emulator::riscv::record_slots::try_init_record_slots(program.event_pool_size)
         .map_err(EmbedError::EventPoolPin)?;
@@ -296,7 +325,15 @@ pub fn prove(program: EmbeddedProgram, stdin: EmulatorStdin) -> Result<EmbeddedP
     };
     *RUN_START.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_step(&cfg, None, Some(BlockJob { block: 0, stdin }))
+        run_step(
+            &cfg,
+            None,
+            Some(BlockJob {
+                block: 0,
+                stdin,
+                deferred,
+            }),
+        )
     }));
     let mut outcome = match outcome {
         Ok(outcome) => outcome,
@@ -345,12 +382,33 @@ pub fn prove(program: EmbeddedProgram, stdin: EmulatorStdin) -> Result<EmbeddedP
         root,
         committed: outcome.committed,
         cycles: outcome.cycles,
+        chunks: outcome.chunks,
+        misaligned_accesses: outcome.misaligned_accesses,
     })
 }
 
 /// Bytes the application holds from each card's pools, after every queued free has run.
 #[cfg(feature = "cuda")]
 fn pool_bytes_used(cards: usize) -> Vec<u64> {
+    pool_bytes_used_and_most(cards)
+        .into_iter()
+        .map(|(used, _)| used)
+        .collect()
+}
+
+/// [`pool_bytes_used`], and starts each card's high-water mark anew
+/// ([`pool_bytes_used_and_most`]).
+#[cfg(feature = "cuda")]
+pub(super) fn pool_bytes_used_resetting_peak(cards: usize) -> Vec<u64> {
+    let used = pool_bytes_used(cards);
+    (0..cards).for_each(pico_vm::mle::cuda_mle::runtime::memory_manager::reset_pool_high_water);
+    used
+}
+
+/// [`pool_bytes_used`] of each card, with the most it has held since its high-water mark was last
+/// reset. The calling thread stays on its card.
+#[cfg(feature = "cuda")]
+pub(super) fn pool_bytes_used_and_most(cards: usize) -> Vec<(u64, u64)> {
     use pico_vm::mle::cuda_mle::runtime::{
         context::{get_device, set_device},
         memory_manager::pool_bytes_for,
@@ -362,7 +420,8 @@ fn pool_bytes_used(cards: usize) -> Vec<u64> {
             if set_device(card as i32).is_ok() {
                 let _ = device_synchronize();
             }
-            pool_bytes_for(card).used_total()
+            let pools = pool_bytes_for(card);
+            (pools.used_total(), pools.used_high_total())
         })
         .collect();
     if let Some(card) = bound {

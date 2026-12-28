@@ -144,29 +144,49 @@ fn commits_deferred_digest(record: &EmulationRecord) -> bool {
     record.is_cpu_chunk && commit_tally(record).1 & ALL_EIGHT_WORDS == ALL_EIGHT_WORDS
 }
 
-/// [`deferred_digest_written`] and [`deferred_digest_committed`] of a run whose records are seen
-/// one at a time, in order, and not kept.
+/// [`commits`], [`deferred_digest_written`] and [`deferred_digest_committed`] of a run whose
+/// records are seen one at a time, in order, and not kept.
 #[cfg(any(feature = "cuda", test))]
 #[derive(Default)]
-pub(crate) struct DeferredCommit {
-    written: [u32; DIGEST_SIZE],
-    committed: bool,
+pub(crate) struct Commits {
+    /// Whether the guest committed its output.
+    #[cfg(feature = "multi-field-transcript")]
+    pub(crate) output: bool,
+    /// The deferred digest the guest wrote.
+    pub(crate) written: [u32; DIGEST_SIZE],
+    /// Whether some chunk committed all of a deferred digest.
+    pub(crate) deferred: bool,
+    /// How many chunks committed all of a deferred digest other than zero.
+    pub(crate) claiming_chunks: usize,
+    /// Whether some chunk committed a digest that is not the one the run's public values hold for
+    /// it: zeros after another, or, where every record carries the run's last digests
+    /// (`ProverBuilder::serial_emulation`), one of two.
+    pub(crate) mismatched: bool,
 }
 
 #[cfg(any(feature = "cuda", test))]
-impl DeferredCommit {
+impl Commits {
     pub(crate) fn see(&mut self, record: &EmulationRecord) {
+        #[cfg(feature = "multi-field-transcript")]
+        {
+            self.output |= commits(std::slice::from_ref(record));
+        }
         let digest = record.public_values.deferred_proofs_digest;
+        let committed = commits_deferred_digest(record);
+        let matches = !record.is_cpu_chunk
+            || pico_vm::emulator::riscv::commits::commits_match_public_values(record);
+        self.mismatched |= !matches;
+        self.deferred |= committed;
         if digest != [0; DIGEST_SIZE] {
             self.written = digest;
+            self.claiming_chunks += usize::from(committed && matches);
         }
-        self.committed |= commits_deferred_digest(record);
     }
 
     /// The digest of the claims the run committed; `None` for a run that committed none, the
     /// zero digest of a guest without claims among them.
     pub(crate) fn claims(&self) -> Option<[u32; DIGEST_SIZE]> {
-        (self.committed && self.written != [0; DIGEST_SIZE]).then_some(self.written)
+        (self.deferred && self.written != [0; DIGEST_SIZE]).then_some(self.written)
     }
 }
 

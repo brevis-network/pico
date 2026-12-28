@@ -77,18 +77,18 @@ const COMMIT_WEIGHT: u32 = 1 << 8;
 ///
 /// [`Slots::of`]: crate::emulator::riscv::history::Slots::of
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct EcallWords {
-    code: u64,
+pub(crate) struct EcallWords {
+    pub(crate) code: u64,
     a: u64,
-    b: u64,
-    c: u64,
+    pub(crate) b: u64,
+    pub(crate) c: u64,
 }
 
 impl EcallWords {
     /// # Panics
     ///
     /// If `records` are not an ECALL's: an `a` write, and `b` and `c` reads.
-    fn of(records: &MemoryAccessRecord) -> Self {
+    pub(crate) fn of(records: &MemoryAccessRecord) -> Self {
         let Some(MemoryRecordEnum::Write(a)) = records.a else {
             panic!("an ECALL step writes its a");
         };
@@ -502,7 +502,7 @@ impl<F: PrimeField32> EcallChip<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use p3_koala_bear::KoalaBear;
@@ -524,7 +524,7 @@ mod tests {
 
     /// The same ECALLs as the steps of an execution history: each one's `a` write found the
     /// syscall code, and its `b` read holds the word index.
-    fn history(calls: &[(SyscallCode, u64)]) -> EmulationRecord {
+    pub(crate) fn history(calls: &[(SyscallCode, u64)]) -> EmulationRecord {
         let ecall = Instruction::new(Opcode::ECALL, 5, 10, 11, false, false);
         let program = Program::new(vec![ecall], 0x1000, 0x1000);
         let mut history = ExecutionHistory::default();
@@ -556,7 +556,7 @@ mod tests {
 
     /// A halt's commits, eight COMMITs and then eight deferred ones, and the HALT, which is not
     /// counted.
-    fn calls() -> Vec<(SyscallCode, u64)> {
+    pub(crate) fn calls() -> Vec<(SyscallCode, u64)> {
         (0..8)
             .map(|i| (SyscallCode::COMMIT, i))
             .chain((0..8).map(|i| (SyscallCode::COMMIT_DEFERRED_PROOFS, i)))

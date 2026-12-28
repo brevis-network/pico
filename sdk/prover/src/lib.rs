@@ -84,11 +84,11 @@
 //! are held against the sub-proofs: a run whose claims are not the sub-proofs is refused
 //! ([`ProveError::ClaimsMismatch`]) with a [`ClaimMismatch`] that names what differs (a sub-proof
 //! missing, one too many, another order, a claim of another program or of another output; for a
-//! guest whose claims cannot be read off its run, [`ClaimMismatch::Unnamed`] with the two
-//! digests), as is one given sub-proofs whose guest committed no deferred digest
-//! ([`ProveError::DeferredDigestNotCommitted`]) and one whose guest claims sub-proofs and was
-//! given none ([`ProveError::SubProofsMissing`]). In whitelist mode an artifact without the
-//! deferred node's leaf is refused at the same point
+//! guest whose claims cannot be read off its run, or whose run is longer than 2^26 cycles on the
+//! GPU pipeline, [`ClaimMismatch::Unnamed`] with the two digests), as is one given sub-proofs whose
+//! guest committed no deferred digest ([`ProveError::DeferredDigestNotCommitted`]) and one whose
+//! guest claims sub-proofs and was given none ([`ProveError::SubProofsMissing`]). In whitelist mode
+//! an artifact without the deferred node's leaf is refused at the same point
 //! ([`ProveError::DeferredKeyNotWhitelisted`]).
 //!
 //! Three things stay with the guest's author.
@@ -160,6 +160,7 @@
 //! | `MLE_WITNESS_HASH`, `MLE_TRANSCRIPT_PROF`, `MLE_WALKER_XCHECK` | recursion witness generation | **yes**, and deliberately |
 //! | `MLE_REC_PARALLEL_CHILDREN`, `MLE_REC_WAVEFRONT` | recursion node interpretation | **yes**, and deliberately |
 //! | `MLE_INJECT_FAILURE` | the GPU pipeline | **yes, and it breaks proving**: a negative-test hook; it fails one prove's stage, or refuses one of its chunks, once per process, or finalizes every run's emulation late, or lowers every run's limit on cross-chunk rows (`global-row-limit`) |
+//! | `MLE_TWO_MACHINE` | the GPU pipeline | **yes, with the `cuda` feature**: `1` splits a run the pipeline proves between this machine and a peer. A run with sub-proofs is refused under it, once its guest has been emulated |
 //! | `N11_TAMPER_PACKED_LANE` | recursion witness generation | **yes, and it breaks proving**: a negative-test hook; `1` corrupts the padding lane of the packed opened-row blocks, so the first recursion proof fails in its prover |
 //! | `MEMORY_POOL_SIZE` | the snapshot pipeline's memory pool | **yes**: the pool holds this many emulator memories. With `ProverBuilder::aot`, or the `cuda` feature's interpreted AOT runtime, a replay worker holds one while it replays: unset, the pool is 16 (4 in a `cuda` build on a low-memory host, see `PICO_HOST_MEM`), raised where that is fewer to one per worker plus one per segment of the batch being cut, so every worker replays at once, and a smaller value caps the replay workers running at once. `0`, or fewer than the segments of one batch, is refused by `build` and `execute`, unless they emulate with `ProverBuilder::serial_emulation` |
 //! | `PICO_HOST_MEM` | the GPU prove's memory defaults | **yes, with the `cuda` feature**: `low` or `high` picks the host-memory tier instead of the detected one (below 500 GB of host or container memory is `low`: 2 replay workers, 4 history slots, 4 emulator memories, 8 waiting deferred records). Only a container limit at the cgroup mount's root is detected; under systemd's `MemoryMax=`, Slurm's `--mem` or `numactl --membind`, set it. A variable that sets one of those itself wins; any other value is refused by the GPU prove, up front, and logged and ignored elsewhere |

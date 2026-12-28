@@ -17,7 +17,7 @@ use pico_vm::{
 
 use super::fixture::{
     assert_is_fib_output, builder, scratch_dir, shipped_whitelist, shipped_whitelist_builder,
-    small_builder, N,
+    small_builder, FIB_ELF, N,
 };
 use crate::{
     evm::{be32, check_pinned_root, check_public_inputs, wrap_input_digest},
@@ -360,7 +360,71 @@ fn prove_evm_under_the_shipped_whitelist() {
         .prove_evm(Stdin::from(&N))
         .expect("prove_evm under the shipped whitelist");
     assert_is_fib_output(bundle.committed().as_bytes(), N);
-    assert_is_the_whitelists_wrap(&bundle, &prover, "evm_whitelist");
+    let circuit = assert_is_the_whitelists_wrap(&bundle, &prover, "evm_whitelist");
+    // The gnark keys of one setup prove it: the circuit is the published one.
+    let circuit: String = circuit.iter().map(|b| format!("{b:02x}")).collect();
+    let published = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../gnark/README.md"
+    ));
+    assert!(
+        published.contains(&circuit),
+        "gnark/README.md publishes another wrap circuit than {circuit}"
+    );
+    // fib is one execution chunk, and its memory events are a record of their own.
+    assert_eq!(bundle.proof().chunk_count(), Some(2));
+    assert_eq!(bundle.proof().misaligned_accesses(), Some(0));
+    #[cfg(feature = "cuda")]
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (1, 0));
+}
+
+/// `elf` with the eight `COMMIT` ecalls of its halt turned into `VERIFY_PICO_PROOF` ones, which do
+/// nothing: a guest that halts with exit code 0 and never commits its output.
+///
+/// The other call's number goes in by `ori`, not by the `addi` that `li` assembles to, so the guest
+/// is not taken for one that claims sub-proofs.
+pub(super) fn without_commit(elf: &[u8]) -> Vec<u8> {
+    // `ori t0, zero, 0x1b`.
+    super::deferred::without_commits(elf, 0x10, (0x1b << 20) | 0x6293)
+}
+
+/// A guest that never commits is refused by `prove_evm` under the one name, though this one wrote
+/// output bytes, and leaves the process able to prove: on the host before anything is proved, in a
+/// `cuda` build once the compress proof shows it.
+#[test]
+#[ignore = "whitelist mode: a cuda build proves to compress, a large machine's run"]
+fn prove_evm_refuses_a_guest_that_never_commits() {
+    let mut prover = crate::Prover::builder(&without_commit(FIB_ELF))
+        .shipped_whitelist()
+        .build()
+        .expect("whitelist prover");
+    let emulated = prover
+        .emulate(Stdin::from(&N))
+        .expect("the guest halts with exit code 0");
+    assert!(!crate::binding::commits(&emulated.records));
+    assert!(!emulated.execution.committed_bytes.is_empty());
+    pico_vm::mle::ledger::drop_records(emulated.records);
+
+    let err = prover
+        .prove_evm(Stdin::from(&N))
+        .expect_err("a guest that never commits");
+    assert!(matches!(err, ProveError::EvmNoCommittedDigest), "got {err}");
+    assert_eq!(
+        prover.runs_proved(),
+        0,
+        "a refused run was proved on the host"
+    );
+    #[cfg(feature = "cuda")]
+    {
+        assert_eq!(prover.pipeline_runs(), 1);
+        drop(prover);
+        let proof = shipped_whitelist_builder()
+            .build()
+            .expect("fib prover")
+            .prove(Stdin::from(&N))
+            .expect("the process proves after the refusal");
+        assert_is_fib_output(proof.committed().as_bytes(), N);
+    }
 }
 
 /// What every whitelist-mode `EvmBundle` must be, whichever guest it proves: a `Phase::Wrap` proof

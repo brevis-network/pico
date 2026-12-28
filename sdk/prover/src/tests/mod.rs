@@ -9,6 +9,7 @@ mod act4;
 mod aot;
 #[cfg(feature = "aot-build")]
 mod aot_library;
+mod assembled;
 mod chain;
 mod chunks;
 mod committed;
