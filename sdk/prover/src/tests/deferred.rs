@@ -17,7 +17,7 @@
 //! proof's, and a root kept as a v3 envelope.
 //!
 //! One test proves in CI, outside whitelist mode and in a process of its own
-//! (`.github/workflows/rust.yml`): what only a proof shows, a run with two different sub-proofs
+//! (`.github/workflows/test-prover.yml`): a run with two different sub-proofs
 //! and a run without any on the same prover afterwards. It proves one thing at a time and drops
 //! each prover when it is done with, because the runner's memory is what bounds it. The
 //! whitelist-mode proofs are opt-in for their cost, as every whitelist-mode proof of this crate
