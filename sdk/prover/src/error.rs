@@ -192,22 +192,29 @@ pub enum ProveError {
     #[error("not a readable proof artifact: {0}")]
     Format(String),
 
-    /// The GPU pipeline failed or produced no root.
+    /// The guest commits its digests in a way that cannot be proved: one in part, a digest of zeros
+    /// after another, or the digest of its claims in two chunks (`docs/deferred.md`). The guest's
+    /// own fault; one that ends through `pico-sdk`'s halt commits both digests once, whole. Found
+    /// where a `cuda` build proves on its GPU pipeline; elsewhere such a run fails in proving.
+    #[error("the guest's commits cannot be proved: {0}")]
+    UnprovableCommits(String),
+
+    /// The GPU pipeline failed or produced no root. A card without the memory to be set up, because
+    /// another process holds it, ends here too: leave it out of `CUDA_VISIBLE_DEVICES`.
     #[cfg(feature = "cuda")]
     #[error("GPU proving failed: {0}")]
     Gpu(String),
 
-    /// A previous GPU prove failed in this process other than by its guest or a card running out
-    /// of memory (a device error, a failed pipeline stage); restart the process to prove on the GPU
-    /// again. A guest whose emulation fails is reported as on the CPU path, and does not poison the
-    /// process.
+    /// A previous GPU prove failed in this process by a failed pipeline stage or a device error;
+    /// restart the process to prove on the GPU again. What is refused is every run the pipeline
+    /// would prove: in whitelist mode, to [`Phase::Combine`] or past it.
     ///
-    /// A root the pipeline does not accept is a failed stage, whatever the guest did to cause it.
-    /// A guest that commits `verify_pico_proof` claims in a run without sub-proofs is refused
-    /// before the pipeline starts ([`Self::SubProofsMissing`]) when it claims through `pico-sdk`
-    /// and commits the digest of its claims whole. Two kinds of guest are not refused there,
-    /// fail in the pipeline and poison the process: one that makes the claim ecall with code of
-    /// its own, and one whose halt commits only part of its deferred digest.
+    /// These failures of a run leave the process able to prove: its guest's emulation, a chunk
+    /// refused for its shape or for the run's cross-chunk rows, claims that are not its sub-proofs
+    /// ([`Self::SubProofsMissing`], [`Self::ClaimsMismatch`]), commits that cannot be proved
+    /// ([`Self::UnprovableCommits`]), and a card that ran out of memory once the cards were set up
+    /// ([`Self::GpuOutOfMemory`]). A guest whose run cannot be proved for another reason does
+    /// poison it.
     #[cfg(feature = "cuda")]
     #[error("a previous GPU prove failed in this process; restart the process to prove again")]
     GpuPoisoned,
@@ -343,7 +350,8 @@ pub enum ProveError {
     /// nothing would back its claims and its root could not close. Reported after emulation and
     /// before anything is proved, by a run that goes to [`Phase::Combine`] or past it. A `cuda`
     /// build's GPU pipeline emulates while it proves, so a guest whose program holds `pico-sdk`'s
-    /// `verify_pico_proof` call is emulated once before the pipeline starts, and refused there.
+    /// `verify_pico_proof` call is emulated once before the pipeline starts, and refused there; one
+    /// that makes the ecall with code of its own is refused at the chunk that commits its claims.
     #[error(
         "the guest claims sub-proofs with verify_pico_proof (it committed the deferred digest \
          {committed:?}) and the run was given none: prove it with `prove_to_with_sub_proofs` or \
@@ -425,11 +433,12 @@ impl ProveError {
         }
     }
 
-    /// Whether the guest itself failed: it terminated abnormally ([`Self::exit_code`]), or made a
-    /// syscall or a hint read it may not. A limit, missing input or a host failure is not one.
+    /// Whether the guest itself failed: it terminated abnormally ([`Self::exit_code`]), made a
+    /// syscall or a hint read it may not, or committed its digests in a way that cannot be proved.
+    /// A limit, missing input or a host failure is not one.
     pub fn is_guest_fault(&self) -> bool {
         match self {
-            Self::UnsupportedSyscall { .. } => true,
+            Self::UnsupportedSyscall { .. } | Self::UnprovableCommits(_) => true,
             Self::Emulate(EmulateError::Emulation(e)) => matches!(
                 e,
                 EmulationError::AbnormalTermination(_)
@@ -441,9 +450,13 @@ impl ProveError {
         }
     }
 
-    /// Lift a GPU pipeline failure, keeping a poisoned process distinguishable.
+    /// Lift a GPU pipeline failure of a run given `sub_proofs` sub-proofs, keeping a poisoned
+    /// process distinguishable.
     #[cfg(feature = "cuda")]
-    pub(crate) fn from_embed(error: distributed_vm::mle::embed::EmbedError) -> Self {
+    pub(crate) fn from_embed(
+        error: distributed_vm::mle::embed::EmbedError,
+        sub_proofs: usize,
+    ) -> Self {
         use distributed_vm::mle::{embed::EmbedError, GuestFailure};
         match error {
             EmbedError::Poisoned => Self::GpuPoisoned,
@@ -458,7 +471,34 @@ impl ProveError {
                 count: e.count,
                 max: e.max,
             },
+            EmbedError::Guest(GuestFailure::Commit(e)) => Self::from_commit(e, sub_proofs),
             other => Self::Gpu(other.to_string()),
+        }
+    }
+
+    /// A guest whose commits the GPU pipeline refused, as the checks ahead of the pipeline name it
+    /// where they have a name for it.
+    #[cfg(feature = "cuda")]
+    fn from_commit(refused: distributed_vm::mle::UnprovableCommit, sub_proofs: usize) -> Self {
+        use distributed_vm::mle::UnprovableCommit;
+        match refused {
+            UnprovableCommit::OtherDigest { committed, .. } if sub_proofs == 0 => {
+                Self::SubProofsMissing { committed }
+            }
+            UnprovableCommit::OtherDigest {
+                committed,
+                expected,
+                ..
+            } => Self::ClaimsMismatch {
+                reason: ClaimMismatch::Unnamed {
+                    committed,
+                    expected,
+                    sub_proofs,
+                },
+            },
+            UnprovableCommit::Partial { .. }
+            | UnprovableCommit::ZeroAfterAnother { .. }
+            | UnprovableCommit::Twice { .. } => Self::UnprovableCommits(refused.to_string()),
         }
     }
 }
@@ -525,8 +565,8 @@ pub enum SubProofRefusal {
 /// The guest commits one digest over all its claims, and the comparison that refuses a run is
 /// made on that digest. To name what differs, the claims themselves are read off the emulated
 /// run, and a reading is used only if it folds to the digest the guest committed, so a named
-/// reason is a fact about the run. Where the claims cannot be read so, the reason is
-/// [`Self::Unnamed`].
+/// reason is a fact about the run. Where the claims cannot be read so, or the run is longer than
+/// 2^26 cycles on the GPU pipeline, the reason is [`Self::Unnamed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ClaimMismatch {
@@ -596,9 +636,10 @@ pub enum ClaimMismatch {
         committed: [u8; 32],
     },
 
-    /// The claims could not be read off the run (a guest that does not make them through
-    /// `pico-sdk`), so only the two digests are known: what the guest committed, and what the
-    /// chain over the `sub_proofs` sub-proofs given ends on.
+    /// The claims were not read off the run: the guest does not make them through `pico-sdk`, or a
+    /// `cuda` build's GPU pipeline was to prove a run of more than 2^26 cycles, which is not kept
+    /// whole to read them. So only the two digests are known: what the guest committed, and what
+    /// the chain over the `sub_proofs` sub-proofs given ends on.
     #[error(
         "it committed the deferred digest {committed:?}, and the chain over the {sub_proofs} \
          sub-proof(s) given ends on {expected:?}"
@@ -707,6 +748,7 @@ mod tests {
                 true,
             ),
             (emulation(EmulationError::UnconstrainedEnd), true),
+            (ProveError::UnprovableCommits("in part".into()), true),
             (
                 emulation(EmulationError::InsufficientInput {
                     stream_ptr: 0,
@@ -719,6 +761,43 @@ mod tests {
         ] {
             assert_eq!(error.is_guest_fault(), fault, "{error}");
             assert_eq!(error.exit_code(), None, "{error}");
+        }
+    }
+
+    /// Every refusal of a guest's commits by the GPU pipeline has the name the checks ahead of it
+    /// give, where they give one.
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn the_pipelines_refusals_of_commits_are_named_as_the_checks_ahead_of_it_name_them() {
+        use distributed_vm::mle::{embed::EmbedError, GuestFailure, UnprovableCommit};
+        let lifted = |commit, sub_proofs| {
+            ProveError::from_embed(EmbedError::Guest(GuestFailure::Commit(commit)), sub_proofs)
+        };
+        let other = UnprovableCommit::OtherDigest {
+            chunk: 3,
+            committed: [1; 8],
+            expected: [2; 8],
+        };
+        assert!(matches!(
+            lifted(other, 0),
+            ProveError::SubProofsMissing { committed } if committed == [1; 8]
+        ));
+        assert!(matches!(
+            lifted(other, 4),
+            ProveError::ClaimsMismatch {
+                reason: ClaimMismatch::Unnamed { committed, expected, sub_proofs: 4 }
+            } if committed == [1; 8] && expected == [2; 8]
+        ));
+        for commit in [
+            UnprovableCommit::Partial { chunk: 3 },
+            UnprovableCommit::ZeroAfterAnother { chunk: 3 },
+            UnprovableCommit::Twice { chunks: [3, 5] },
+        ] {
+            let said = commit.to_string();
+            assert!(matches!(
+                lifted(commit, 1),
+                ProveError::UnprovableCommits(reason) if reason == said
+            ));
         }
     }
 }

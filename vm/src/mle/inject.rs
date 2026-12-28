@@ -8,7 +8,8 @@
 //!   the classifier's fallback; `panic` is any other panic. Stages: `emulate` (a record), `prove` (a
 //!   RISC-V chunk), `convert` (a convert prepare), `combine` (a combine prepare), `keygen` (a
 //!   recursion pk-cache miss on a pipeline thread, inside the cache's lock; the warmup keygen on
-//!   the caller's thread, before the pipeline starts, is not counted).
+//!   the caller's thread, before the pipeline starts, is not counted), `deferred` (a deferred node,
+//!   ahead of the run's window).
 //! - `refuse:<chunk>`: chunk `<chunk>` (1-based) is refused as if it selected the catch-all shape.
 //! - `slow-finalize:<ms>`: every run finalizes its emulation `<ms>` late, as a slow emulation
 //!   teardown does; this one fires on every run.
@@ -34,6 +35,8 @@ pub enum Stage {
     Convert,
     Combine,
     Keygen,
+    /// Proving a deferred node, ahead of the run's window.
+    Deferred,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +76,7 @@ fn parse(value: &str) -> Option<Plan> {
                 "convert" => Stage::Convert,
                 "combine" => Stage::Combine,
                 "keygen" => Stage::Keygen,
+                "deferred" => Stage::Deferred,
                 _ => return None,
             },
             nth: nth.parse().ok().filter(|&n| n > 0)?,
@@ -199,6 +203,14 @@ mod tests {
                 stage: Stage::Combine,
                 nth: 1,
                 kind: Kind::Other
+            })
+        );
+        assert_eq!(
+            parse("oom:deferred:5"),
+            Some(Plan::Panic {
+                stage: Stage::Deferred,
+                nth: 5,
+                kind: Kind::Oom
             })
         );
         assert_eq!(

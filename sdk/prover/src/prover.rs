@@ -220,6 +220,26 @@ pub struct Execution {
     pub misaligned_accesses: u64,
 }
 
+/// Refuse a run bound for the GPU pipeline in a process whose pipeline no longer proves
+/// ([`ProveError::GpuPoisoned`]), before the host does any work for it.
+#[cfg(feature = "cuda")]
+fn refuse_poisoned() -> Result<(), ProveError> {
+    if distributed_vm::mle::embed::poisoned() {
+        return Err(ProveError::GpuPoisoned);
+    }
+    Ok(())
+}
+
+/// A run of the GPU pipeline: its verified root, or the compress proof over it, and what its
+/// emulation reports.
+#[cfg(feature = "cuda")]
+struct GpuRun {
+    proof: Box<ProofWithVk>,
+    committed: Vec<u8>,
+    chunks: usize,
+    misaligned_accesses: u64,
+}
+
 /// One emulation: the records proving needs, and what [`Execution`] reports about them.
 pub(crate) struct Emulation {
     pub(crate) records: Vec<EmulationRecord>,
@@ -409,6 +429,9 @@ impl ProverBuilder {
     /// block whose chunks fall to the catch-all should be proved at concurrency 1 even there.
     /// Every figure of reth here was taken with the 3.0 CPU prover and has not been measured
     /// since.
+    ///
+    /// A run that a `cuda` build proves on its GPU pipeline, a whitelist-mode run to
+    /// [`Phase::Combine`] or past it, does not read this setting.
     pub fn concurrency(mut self, n: NonZeroUsize) -> Self {
         self.concurrency = n;
         self
@@ -850,8 +873,12 @@ impl ProverBuilder {
             earlier: None,
             #[cfg(test)]
             runs_proved: 0,
+            #[cfg(all(test, feature = "cuda"))]
+            pipeline_runs: 0,
             #[cfg(any(feature = "cuda", test))]
             claim_site,
+            #[cfg(any(feature = "cuda", test))]
+            most_cycles_to_name: MOST_CYCLES_TO_NAME,
             #[cfg(feature = "cuda")]
             gpu_compress: None,
             #[cfg(feature = "multi-field-transcript")]
@@ -1102,7 +1129,7 @@ fn check_host_mem_setting() -> Result<(), ProveError> {
 fn latch_gpu_memory_tier() -> Result<(), ProveError> {
     distributed_vm::mle::embed::init_memory_tier()
         .map(drop)
-        .map_err(ProveError::from_embed)
+        .map_err(|e| ProveError::from_embed(e, 0))
 }
 
 /// The one emulation entry point, behind proving and both `execute`s, on any [`EmulationPath`].
@@ -1290,6 +1317,12 @@ pub(crate) fn load_vk_map(path: &Path) -> Result<MleVkMap, VkMapError> {
     }
 }
 
+/// The longest run, in cycles, that [`Prover::precheck_claims`] keeps whole in the host's memory to
+/// name how a guest's claims differ from its sub-proofs: eight chunks of the default size, some
+/// 6 GiB of records.
+#[cfg(any(feature = "cuda", test))]
+const MOST_CYCLES_TO_NAME: u64 = 1 << 26;
+
 /// Refuse a stacked height no preprocessed table of this program fits in.
 ///
 /// The backend's stacked commitment aborts on that pair rather than reporting it
@@ -1409,8 +1442,9 @@ pub struct Prover {
     /// that reaches [`Phase::Combine`].
     global_logup_nodes: Option<GlobalLogUpNodeMachine>,
     /// The prover of the deferred nodes, one per sub-proof of a run that has any
-    /// ([`Self::prove_to_with_sub_proofs`]); built on the first such run. It proves on the host in
-    /// every build.
+    /// ([`Self::prove_to_with_sub_proofs`]); built on the first such run. It proves on the host. In
+    /// a `cuda` build's whitelist mode the GPU pipeline proves the nodes, and this one only makes
+    /// the key that [`Self::check_deferred_key`] holds to the whitelist.
     deferred: Option<DeferredMachine>,
     combine: CombineMachine,
     /// The whitelist verifier, built with the map rather than per call. `None` without a
@@ -1440,10 +1474,16 @@ pub struct Prover {
     /// Tests only ([`Self::runs_proved`]): how many runs reached [`Self::prove_records`].
     #[cfg(test)]
     runs_proved: usize,
+    /// Tests only ([`Self::pipeline_runs`]): how many runs reached [`Self::prove_root_gpu`].
+    #[cfg(all(test, feature = "cuda"))]
+    pipeline_runs: usize,
     /// Whether the program can make a claim through `pico-sdk` ([`binding::has_claim_site`]):
-    /// what [`Self::refuse_unbacked_claims`] emulates a run first for.
+    /// what [`Self::precheck_claims`] emulates a run without sub-proofs first for.
     #[cfg(any(feature = "cuda", test))]
     claim_site: bool,
+    /// [`MOST_CYCLES_TO_NAME`], which a test lowers.
+    #[cfg(any(feature = "cuda", test))]
+    pub(crate) most_cycles_to_name: u64,
 }
 
 impl std::fmt::Debug for Prover {
@@ -1472,11 +1512,23 @@ impl Prover {
     }
 
     /// Tests only: how many runs this prover started to prove on the host, whatever came of them.
-    /// A run refused before proving is not among them. A `cuda` build's GPU pipeline is not
-    /// counted.
+    /// A run refused before proving is not among them. A `cuda` build's GPU pipeline is counted
+    /// apart (`pipeline_runs`).
     #[cfg(test)]
     pub(crate) fn runs_proved(&self) -> usize {
         self.runs_proved
+    }
+
+    /// Tests only: how many runs this prover handed to the GPU pipeline, whatever came of them.
+    #[cfg(all(test, feature = "cuda"))]
+    pub(crate) fn pipeline_runs(&self) -> usize {
+        self.pipeline_runs
+    }
+
+    /// Tests only: the program's identity as the recursion machines take it.
+    #[cfg(all(test, feature = "cuda"))]
+    pub(crate) fn riscv_vm_vk(&self) -> &RiscvVmVk {
+        &self.riscv_vm_vk
     }
 
     /// Tests only: whether the GPU pipeline's card 0 proves on this prover's riscv machine.
@@ -1657,8 +1709,9 @@ impl Prover {
     /// proves every earlier one and a proof carries its own phase alone, so a test that needs the
     /// chain's proofs at several phases takes them from one run.
     ///
-    /// A `cuda` build's whitelist-mode run to Combine or Compress goes through the GPU pipeline,
-    /// which keeps none: the result is that run's own proof alone.
+    /// A `cuda` build's whitelist-mode run to Combine or past it goes through the GPU pipeline,
+    /// which hands back no RISC-V proof: the result is then the combine root and `phase`'s own
+    /// proof, or that proof alone at Combine.
     #[cfg(test)]
     pub(crate) fn prove_to_keeping_earlier(
         &mut self,
@@ -1714,11 +1767,17 @@ impl Prover {
     /// The returned [`Proof`] has been verified; there is no separate `verify` step and no way to
     /// obtain an unverified one.
     ///
-    /// A `cuda` build proves a whitelist-mode [`Phase::Combine`] through the GPU pipeline on every
-    /// visible card, and a whitelist-mode [`Phase::Compress`] the same way to the root, then the
-    /// compress layer on card 0. Any other mode or phase takes the path below, where the feature
-    /// swaps the RISC-V and compress proving engine for the GPU's on card 0, while convert, combine
-    /// and embed prove on the CPU. Build without `cuda` to prove everything on the CPU.
+    /// A `cuda` build proves a whitelist-mode run to [`Phase::Combine`] or past it through the GPU
+    /// pipeline: the root on every visible card, then the compress layer on card 0. Embed proves
+    /// on the CPU in every build. Outside whitelist mode, or to a phase before Combine, the RISC-V
+    /// chunks and the compress layer prove on card 0, and convert and combine on the CPU. Build
+    /// without `cuda` to prove everything on the CPU.
+    ///
+    /// Such a run needs the memory of **every visible card**, also of one it would hardly use. With
+    /// a card that another process holds it fails, as a rule while the cards are set up: with
+    /// [`ProveError::Gpu`], which does not name the card, and the process then has to be restarted
+    /// ([`ProveError::GpuPoisoned`]). On a machine whose cards are shared, set
+    /// `CUDA_VISIBLE_DEVICES` to the free ones before the process starts.
     ///
     /// A [`Phase::Wrap`] proof made with `verify_keys(false)` is not accepted by the on-chain
     /// verifier: the wrap circuit bakes in the whitelist root only when there is one, so without it
@@ -1729,18 +1788,16 @@ impl Prover {
     /// with [`ProveError::SubProofsMissing`] once it has been emulated, before anything is
     /// proved; below [`Phase::Combine`] nothing checks a claim, and the run proves as any other.
     ///
-    /// A `cuda` build's GPU pipeline emulates while it proves, and a root it does not accept
-    /// leaves the process unable to prove on the GPU until it restarts
-    /// (`ProveError::GpuPoisoned`). So a guest whose program holds `pico-sdk`'s
-    /// `verify_pico_proof` call is emulated once before the pipeline starts, and refused with
-    /// the same [`ProveError::SubProofsMissing`]. The call is recognised by the instruction
-    /// that loads its syscall number, so the cost is one more emulation for a run of any guest
-    /// whose program has that instruction, and none for a program without it. That emulation is
-    /// the host path's, as [`Self::execute_chunked`]'s is: on a host of less than 500 GB, when
-    /// it is the first of the process, the emulator's memory pool is built for its worker count
-    /// and not at the smaller size such a host otherwise starts with, and keeps that size. A
-    /// guest that makes the ecall with code of its own is not recognised; its run still fails
-    /// in the pipeline, and poisons the process.
+    /// In whitelist mode a `cuda` build's GPU pipeline emulates while it proves. So a guest whose
+    /// program holds `pico-sdk`'s `verify_pico_proof` call is emulated once before the pipeline
+    /// starts, and refused with the same [`ProveError::SubProofsMissing`]. The call is recognised by
+    /// the instruction that loads its syscall number, so the cost is one more emulation for a run
+    /// of any guest whose program has that instruction, and none for a program without it. That
+    /// emulation is the host path's, as [`Self::execute_chunked`]'s is: on a host of less than 500
+    /// GB, when it is the first of the process, the emulator's memory pool is built for its worker
+    /// count and not at the smaller size such a host otherwise starts with, and keeps that size. A
+    /// guest that makes the ecall with code of its own is not recognised, and is refused with the
+    /// same error once the pipeline meets the chunk that commits its claims.
     pub fn prove_to(&mut self, stdin: Stdin, phase: Phase) -> Result<Proof, ProveError> {
         self.prove_to_with_sub_proofs(stdin, phase, NO_SUB_PROOFS)
     }
@@ -1776,10 +1833,11 @@ impl Prover {
     /// committed over its claims is held against the chain over `sub_proofs`. A run whose claims
     /// are not the sub-proofs is refused with [`ProveError::ClaimsMismatch`], whose
     /// [`ClaimMismatch`] names what differs: a sub-proof missing, one too many, another order, a
-    /// claim of another program, or of another output. In whitelist mode the whitelist is then
-    /// held to have the deferred node's leaf, still before anything is proved: an artifact
-    /// without it is stale, and the run is refused with
-    /// [`ProveError::DeferredKeyNotWhitelisted`].
+    /// claim of another program, or of another output. For a guest whose claims cannot be read off
+    /// its run, or whose run is longer than 2^26 cycles on the GPU pipeline, it gives the two
+    /// digests alone ([`ClaimMismatch::Unnamed`]). In whitelist mode the whitelist is then held to
+    /// have the deferred node's leaf, still before anything is proved: an artifact without it is
+    /// stale, and the run is refused with [`ProveError::DeferredKeyNotWhitelisted`].
     ///
     /// **The guest must end through `pico-sdk`'s halt**, which its `entrypoint!` runs: the halt
     /// commits the digest of the claims, and a claim binds only through that digest. A guest
@@ -1795,11 +1853,13 @@ impl Prover {
     /// whichever program the prover chose. `verify_pico_proof` checks nothing when it runs, so
     /// an execution, or a proof below [`Phase::Combine`], says nothing about the claims.
     ///
-    /// The deferred nodes are proved on the host in every build. A `cuda` build proves a run with
-    /// sub-proofs as it proves a [`Phase::Wrap`] one, whatever the phase: its RISC-V chunks and
-    /// its compress proof on card 0, the recursion proofs between them on the CPU. The GPU
-    /// pipeline, which [`Self::prove_to`] takes there for a whitelist-mode [`Phase::Combine`] or
-    /// [`Phase::Compress`], neither proves nor accepts deferred nodes.
+    /// In whitelist mode a `cuda` build proves such a run on the GPU pipeline as it proves one
+    /// without sub-proofs ([`Self::prove_to`]), its deferred nodes first, on every card, or on as
+    /// many as there are nodes if those are fewer; the guest is emulated once before that, to hold
+    /// its claims against the sub-proofs. Such a run proves on one machine: `MLE_TWO_MACHINE` is
+    /// refused. It needs the memory of every visible card: set `CUDA_VISIBLE_DEVICES` to the free
+    /// ones where cards are shared ([`Self::prove_to`]). Any other run proves its deferred nodes on
+    /// the host, one after another.
     ///
     /// With `verify_keys(false)` the call works the same on sub-proofs made in this process,
     /// for testing: nothing authenticates a key outside whitelist mode.
@@ -1810,17 +1870,19 @@ impl Prover {
         sub_proofs: impl IntoIterator<Item = &'a Proof>,
     ) -> Result<Proof, ProveError> {
         phase.ensure_available()?;
-        let sub_proofs = self.admit_sub_proofs(sub_proofs, phase)?;
-
-        // Whitelist Combine and Compress go to every visible card; the rest prove on card 0 (see
-        // `cuda`), a run with sub-proofs among them: the GPU pipeline builds no deferred node.
+        // A whitelist run to Combine or past it goes to every visible card; the rest prove on card
+        // 0 (see `cuda`).
         #[cfg(feature = "cuda")]
-        if sub_proofs.is_empty()
-            && matches!(phase, Phase::Combine | Phase::Compress)
-            && self.vk_map.is_some()
-        {
-            self.refuse_unbacked_claims(&stdin)?;
-            return self.prove_gpu(stdin, phase);
+        let on_every_card = phase >= Phase::Combine && self.vk_map.is_some();
+        #[cfg(feature = "cuda")]
+        if on_every_card {
+            refuse_poisoned()?;
+        }
+        let sub_proofs = self.admit_sub_proofs(sub_proofs, phase)?;
+        #[cfg(feature = "cuda")]
+        if on_every_card {
+            self.precheck_claims(&stdin, &sub_proofs, false)?;
+            return self.prove_gpu(stdin, phase, &sub_proofs);
         }
 
         let mut emulated = self.emulate(stdin)?;
@@ -1854,6 +1916,17 @@ impl Prover {
     /// that bakes in the whitelist root. A guest that never commits is refused after emulation,
     /// before proving, with [`ProveError::EvmNoCommittedDigest`], and one that claims sub-proofs
     /// with [`ProveError::SubProofsMissing`]: [`Self::prove_evm_with_sub_proofs`] proves it.
+    ///
+    /// A `cuda` build proves through the GPU pipeline, as [`Self::prove_to`] does, and the pipeline
+    /// emulates while it proves: there a guest that never commits is refused once its compress
+    /// proof is made, before the embed proof, unless its program can claim sub-proofs through
+    /// `pico-sdk`, when it is emulated and refused first.
+    ///
+    /// It needs the memory of every visible card, as every run on that pipeline does: set
+    /// `CUDA_VISIBLE_DEVICES` to the free ones where cards are shared ([`Self::prove_to`]).
+    ///
+    /// The history slots that pipeline pinned (`ProverBuilder::gpu_event_pool_size`, by default a
+    /// count that follows the host's memory) stay held while the embed proof is made on the host.
     #[cfg(feature = "multi-field-transcript")]
     pub fn prove_evm(&mut self, stdin: Stdin) -> Result<crate::EvmBundle, ProveError> {
         self.prove_evm_with_sub_proofs(stdin, NO_SUB_PROOFS)
@@ -1876,12 +1949,39 @@ impl Prover {
             return Err(ProveError::EvmRequiresWhitelist);
         };
         let phase = Phase::Wrap;
+        #[cfg(feature = "cuda")]
+        refuse_poisoned()?;
         let sub_proofs = self.admit_sub_proofs(sub_proofs, phase)?;
+
+        let proof = self.prove_wrap(stdin, &sub_proofs)?;
+        crate::EvmBundle::from_wrap_proof(proof, vk_root)
+    }
+
+    /// The [`Phase::Wrap`] proof of [`Self::prove_evm_with_sub_proofs`], for a guest that commits.
+    #[cfg(all(feature = "multi-field-transcript", feature = "cuda"))]
+    fn prove_wrap(&mut self, stdin: Stdin, sub_proofs: &SubProofs) -> Result<Proof, ProveError> {
+        self.precheck_claims(&stdin, sub_proofs, true)?;
+        let (run, _) = self.prove_compress_gpu(stdin, sub_proofs)?;
+        // The pipeline emulates while it proves, so whether a guest not emulated before it ever
+        // committed is read off the compress proof, and before the output is bound to it: bytes the
+        // guest wrote and never committed bind to nothing.
+        let pvs = &run.proof.0.public_values;
+        if binding::recursion_committed_digest(pvs, Phase::Compress)? == [0u8; 32] {
+            return Err(ProveError::EvmNoCommittedDigest);
+        }
+        let proof = self.prove_outer(*run.proof, run.committed, Some(run.chunks), Phase::Wrap)?;
+        Ok(proof.counting(run.misaligned_accesses))
+    }
+
+    /// The [`Phase::Wrap`] proof of [`Self::prove_evm_with_sub_proofs`], for a guest that commits.
+    #[cfg(all(feature = "multi-field-transcript", not(feature = "cuda")))]
+    fn prove_wrap(&mut self, stdin: Stdin, sub_proofs: &SubProofs) -> Result<Proof, ProveError> {
+        let phase = Phase::Wrap;
         let mut emulated = self.emulate(stdin)?;
         let misaligned = emulated.execution.misaligned_accesses;
         let refused = if binding::commits(&emulated.records) {
-            check_deferred_claims(&emulated.records, &sub_proofs, phase)
-                .and_then(|()| self.check_deferred_key(&sub_proofs))
+            check_deferred_claims(&emulated.records, sub_proofs, phase)
+                .and_then(|()| self.check_deferred_key(sub_proofs))
                 .err()
         } else {
             Some(ProveError::EvmNoCommittedDigest)
@@ -1893,7 +1993,7 @@ impl Prover {
                     std::mem::take(&mut emulated.records),
                     committed,
                     phase,
-                    &sub_proofs,
+                    sub_proofs,
                 )
                 .map(|proof| proof.counting(misaligned))
             }
@@ -1902,46 +2002,109 @@ impl Prover {
         // Empty when the prove took them; still full when the run was refused before proving.
         // Either way this drops what is left and ends the ledger run.
         pico_vm::mle::ledger::drop_records(emulated.records);
-        crate::EvmBundle::from_wrap_proof(proved?, vk_root)
+        proved
     }
 
-    /// Refuse a guest that commits claims in a run given no sub-proof, before the GPU pipeline
-    /// starts on it ([`ProveError::SubProofsMissing`]).
+    /// Refuse, before the GPU pipeline starts on it, a run with an input element that would not
+    /// serialize, or whose claims are not its sub-proofs. The claims are refused for the reasons
+    /// and by the names the host path has ([`check_deferred_claims`]), and also for two that the
+    /// host path meets only in proving ([`ProveError::UnprovableCommits`]): the digest of the
+    /// claims committed in two chunks, and a digest of zeros committed after another.
     ///
-    /// The pipeline emulates while it proves, so it meets such a run only at its root, which no
-    /// node backs. The root is refused there by a panic of the pipeline's, not by a guest
-    /// failure, so the process is poisoned for GPU proving until it restarts
-    /// ([`ProveError::GpuPoisoned`]). To keep one such job from stopping a proving service, a
-    /// guest whose program can make a claim through `pico-sdk` ([`binding::has_claim_site`]) is
-    /// emulated once here first, its records dropped as they are read. That is one more
-    /// emulation for a run of a program with such a site, and nothing for a program without.
+    /// The pipeline emulates while it proves, so its deferred nodes have to be proved before the
+    /// guest's claims are known. So a run given sub-proofs is emulated once here first, and so is a
+    /// run given none of a guest whose program can make a claim through `pico-sdk`
+    /// ([`binding::has_claim_site`]): that is one more emulation for a run of such a program, and
+    /// nothing for a program without a claim site. A guest that makes the ecall with code of its
+    /// own is not seen here, and is stopped in the pipeline, at the chunk that commits its claims.
+    ///
+    /// The records are dropped as they are read, except under
+    /// [`ProverBuilder::serial_emulation`], which hands them on once the run is over. Where the
+    /// digests differ, a run of at most [`MOST_CYCLES_TO_NAME`] is emulated again and kept whole,
+    /// to name what differs; past that the refusal is [`ClaimMismatch::Unnamed`].
+    ///
+    /// `on_chain` is set for a run that [`Self::prove_evm`] proves: where the guest is emulated
+    /// here, one that never commits its output is refused here, and first, as on the host path.
     ///
     /// The emulation is the host path's, with its replay workers, not the pipeline's. Where it
     /// is the first emulation of the process, the emulator's memory pool is built for that
     /// count, one memory a worker and the batch being cut, which on a low-memory host
     /// (`PICO_HOST_MEM`) is more than the four it otherwise starts with; the pool keeps its
-    /// size. [`Self::execute_chunked`] and `prove_evm` do the same in a `cuda` build.
-    ///
-    /// A guest that makes the ecall with code of its own is not seen, and still fails in the
-    /// pipeline.
+    /// size. [`Self::execute_chunked`] does the same in a `cuda` build.
     #[cfg(any(feature = "cuda", test))]
-    pub(crate) fn refuse_unbacked_claims(&self, stdin: &Stdin) -> Result<(), ProveError> {
-        if !self.claim_site {
+    pub(crate) fn precheck_claims(
+        &self,
+        stdin: &Stdin,
+        sub_proofs: &SubProofs,
+        on_chain: bool,
+    ) -> Result<(), ProveError> {
+        check_stdin(stdin)?;
+        if sub_proofs.is_empty() && !self.claim_site {
             return Ok(());
         }
-        let _lease = self.aot_registration.lease()?;
-        let mut commit = binding::DeferredCommit::default();
-        stream_program(
-            self.program.clone(),
-            self.opts,
-            self.emulation,
-            stdin.clone(),
-            |record| commit.see(&record),
-        )?;
-        match commit.claims() {
-            Some(committed) => Err(ProveError::SubProofsMissing { committed }),
-            None => Ok(()),
+        let mut commits = binding::Commits::default();
+        let cycles = {
+            let _lease = self.aot_registration.lease()?;
+            stream_program(
+                self.program.clone(),
+                self.opts,
+                self.emulation,
+                stdin.clone(),
+                |record| commits.see(&record),
+            )?
+            .cycles
+        };
+        #[cfg(feature = "multi-field-transcript")]
+        if on_chain && !commits.output {
+            return Err(ProveError::EvmNoCommittedDigest);
         }
+        #[cfg(not(feature = "multi-field-transcript"))]
+        let _ = on_chain;
+        if sub_proofs.is_empty() {
+            if let Some(committed) = commits.claims() {
+                return Err(ProveError::SubProofsMissing { committed });
+            }
+        } else {
+            if !commits.deferred {
+                return Err(ProveError::DeferredDigestNotCommitted {
+                    sub_proofs: sub_proofs.roots.len(),
+                });
+            }
+            let expected = digest_words(&sub_proofs.digest);
+            if commits.written != expected {
+                // What differs is read off the whole run.
+                let named = if cycles <= self.most_cycles_to_name {
+                    let emulated = self.emulate(stdin.clone())?;
+                    let named =
+                        check_deferred_claims(&emulated.records, sub_proofs, Phase::Combine);
+                    pico_vm::mle::ledger::drop_records(emulated.records);
+                    named
+                } else {
+                    Ok(())
+                };
+                return Err(refused_for_claims(
+                    named,
+                    commits.written,
+                    expected,
+                    sub_proofs.roots.len(),
+                ));
+            }
+        }
+        if commits.mismatched {
+            return Err(ProveError::UnprovableCommits(
+                "a chunk commits a digest that is not the one the run's public values hold for \
+                 it: zeros after another, or one of two"
+                    .into(),
+            ));
+        }
+        if commits.claiming_chunks > 1 {
+            return Err(ProveError::UnprovableCommits(format!(
+                "{} chunks of the run each commit the deferred digest, and a proof takes it from \
+                 one",
+                commits.claiming_chunks
+            )));
+        }
+        Ok(())
     }
 
     /// Hold the sub-proofs of a run to what a deferred node requires of the proof it verifies,
@@ -1951,7 +2114,7 @@ impl Prover {
     /// A sub-proof is a [`Proof`], verified when it was made, and is not verified again: this
     /// reads its public values, its key and its mode, and nothing of the proof behind them. The
     /// claim check after the emulation ([`check_deferred_claims`]) reads no more.
-    fn admit_sub_proofs<'a>(
+    pub(crate) fn admit_sub_proofs<'a>(
         &self,
         sub_proofs: impl IntoIterator<Item = &'a Proof>,
         phase: Phase,
@@ -2026,9 +2189,9 @@ impl Prover {
     /// The node has one key for every guest and every sub-proof, the whitelist's deferred leaf,
     /// so a whitelist without it is a stale artifact
     /// ([`ProveError::DeferredKeyNotWhitelisted`]) and nothing of this run's. It is found here,
-    /// and not after the RISC-V and convert proofs, where the node is proved. The node is
-    /// keygen'd over each sub-proof's layout, which is the first thing read of a sub-proof beyond
-    /// its public values; the key stays in the machine for the run.
+    /// before anything is proved. The node is keygen'd over each sub-proof's layout, which is the
+    /// first thing read of a sub-proof beyond its public values; the key stays in the machine for
+    /// the run.
     fn check_deferred_key(&mut self, sub_proofs: &SubProofs) -> Result<(), ProveError> {
         let Some(map) = self.vk_map.clone() else {
             return Ok(());
@@ -2562,26 +2725,83 @@ impl Prover {
         ))
     }
 
-    /// [`Phase::Combine`] or [`Phase::Compress`] in whitelist mode: the root on every visible GPU,
-    /// then for `Compress` the compress layer over it, as the CPU path proves it.
+    /// A run in whitelist mode to [`Phase::Combine`] or past it: the root on every visible GPU,
+    /// then the later layers over it, as the CPU path proves them.
     #[cfg(feature = "cuda")]
-    fn prove_gpu(&mut self, stdin: Stdin, phase: Phase) -> Result<Proof, ProveError> {
-        let (root, committed) = self.prove_root_gpu(stdin)?;
+    fn prove_gpu(
+        &mut self,
+        stdin: Stdin,
+        phase: Phase,
+        sub_proofs: &SubProofs,
+    ) -> Result<Proof, ProveError> {
         if phase == Phase::Combine {
-            return self.combine_proof(root, committed, None, None);
+            let run = self.prove_root_gpu(stdin, sub_proofs)?;
+            let proof = self.combine_proof(run.proof, run.committed, Some(run.chunks), None)?;
+            return Ok(proof.counting(run.misaligned_accesses));
         }
-        let (compress, shapes) = self.compress_root(*root)?;
-        self.bound_key_caches();
-        self.compress_proof(Box::new(compress), committed, None, Some(shapes))
+        let (run, shapes) = self.prove_compress_gpu(stdin, sub_proofs)?;
+        let chunk_count = Some(run.chunks);
+        let proof = if phase == Phase::Compress {
+            self.compress_proof(run.proof, run.committed, chunk_count, Some(shapes))?
+        } else {
+            self.prove_outer(*run.proof, run.committed, chunk_count, phase)?
+        };
+        Ok(proof.counting(run.misaligned_accesses))
     }
 
-    /// The complete root on every visible GPU, in whitelist mode, and the committed bytes. The root
-    /// is verified by the GPU pipeline and again here, by the checks [`Self::verify_artifact`] runs
-    /// on a loaded root.
+    /// The compress proof over the root of [`Self::prove_root_gpu`], and the number of compress
+    /// shapes keygen'd so far.
     #[cfg(feature = "cuda")]
-    fn prove_root_gpu(&mut self, stdin: Stdin) -> Result<(Box<ProofWithVk>, Vec<u8>), ProveError> {
+    fn prove_compress_gpu(
+        &mut self,
+        stdin: Stdin,
+        sub_proofs: &SubProofs,
+    ) -> Result<(GpuRun, usize), ProveError> {
+        let run = self.prove_root_gpu(stdin, sub_proofs)?;
+        #[cfg(test)]
+        self.keep_earlier(|this| {
+            this.combine_proof(
+                run.proof.clone(),
+                run.committed.clone(),
+                Some(run.chunks),
+                None,
+            )
+        })?;
+        let (compress, shapes) = self.compress_root(*run.proof)?;
+        self.bound_key_caches();
+        let run = GpuRun {
+            proof: Box::new(compress),
+            ..run
+        };
+        Ok((run, shapes))
+    }
+
+    /// The complete root on every visible GPU, in whitelist mode, and what its run reports. The
+    /// root is verified by the GPU pipeline and again here, by the checks
+    /// [`Self::verify_artifact`] runs on a loaded root.
+    ///
+    /// The caller has held the guest's claims against `sub_proofs` ([`Self::precheck_claims`]).
+    #[cfg(feature = "cuda")]
+    fn prove_root_gpu(
+        &mut self,
+        stdin: Stdin,
+        sub_proofs: &SubProofs,
+    ) -> Result<GpuRun, ProveError> {
         use pico_mle_core::codec::Decode;
 
+        let deferred = if sub_proofs.is_empty() {
+            None
+        } else {
+            self.check_deferred_key(sub_proofs)?;
+            Some(distributed_vm::mle::DeferredSubProofs {
+                roots: sub_proofs.roots.clone(),
+                digest: sub_proofs.digest,
+            })
+        };
+        #[cfg(test)]
+        {
+            self.pipeline_runs += 1;
+        }
         let Some(vk_map) = &self.vk_map else {
             return Err(ProveError::WhitelistModeRequired {
                 what: "GPU proving",
@@ -2615,8 +2835,8 @@ impl Prover {
         };
         // Emulation runs alongside the cards, for the whole call.
         let _lease = self.aot_registration.lease()?;
-        let out = distributed_vm::mle::embed::prove(program, stdin.into_emulator_stdin())
-            .map_err(ProveError::from_embed)?;
+        let out = distributed_vm::mle::embed::prove(program, stdin.into_emulator_stdin(), deferred)
+            .map_err(|e| ProveError::from_embed(e, sub_proofs.roots.len()))?;
 
         let root_vk = out
             .root
@@ -2629,7 +2849,12 @@ impl Prover {
         let root: Box<ProofWithVk> = Box::new((proof, Arc::new(vk)));
 
         self.verify_root(&root)?;
-        Ok((root, out.committed))
+        Ok(GpuRun {
+            proof: root,
+            committed: out.committed,
+            chunks: out.chunks,
+            misaligned_accesses: out.misaligned_accesses,
+        })
     }
 
     /// A root this prover did not just prove on the CPU: it must be complete, then pass the apex
@@ -2958,9 +3183,9 @@ fn check_deferred_claims(
     if given == 0 {
         // A guest that claims nothing wrote zero, which is every run but a deferring one; the
         // events are read only for a guest that wrote a digest. Words no chunk committed in
-        // full bind nothing, and such a run is left to the proof as before: a guest that never
-        // commits them proves, with its claims unchecked, and one that commits some of the
-        // eight cannot be proved (`docs/deferred.md`).
+        // full bind nothing, and such a run is left to the proof: a guest that never commits
+        // them proves, with its claims unchecked, and one that commits some of the eight cannot
+        // be proved (`docs/deferred.md`).
         return if written != [0; 8] && binding::deferred_digest_committed(records) {
             Err(ProveError::SubProofsMissing { committed: written })
         } else {
@@ -2977,6 +3202,26 @@ fn check_deferred_claims(
         });
     }
     Ok(())
+}
+
+/// The refusal of a run whose guest was seen to commit `committed` where its sub-proofs end on
+/// `expected`: what [`check_deferred_claims`] says of the whole run, and the two digests if it finds
+/// nothing to say. Never a pass: the GPU pipeline would stop such a run only at the chunk that
+/// commits the digest, after the deferred nodes and the chunks before it were proved.
+#[cfg(any(feature = "cuda", test))]
+pub(crate) fn refused_for_claims(
+    named: Result<(), ProveError>,
+    committed: [u32; 8],
+    expected: [u32; 8],
+    sub_proofs: usize,
+) -> ProveError {
+    named.err().unwrap_or(ProveError::ClaimsMismatch {
+        reason: ClaimMismatch::Unnamed {
+            committed,
+            expected,
+            sub_proofs,
+        },
+    })
 }
 
 /// What differs between the guest's claims and the claims the sub-proofs back, for a run whose

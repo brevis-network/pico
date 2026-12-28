@@ -86,11 +86,9 @@ copy says. The merge sums the contributions. The emulator holds the chunk cut wh
 hold in `chunk_split`, up to 2048 clk), so an honest execution has exactly one such chunk.
 
 A guest that halts without the SDK has to commit the same way: all eight words, once, in one run.
-One that commits some words, or commits twice, cannot be proved; one that never commits leaves its
-`verify_pico_proof` claims unchecked, because a claim binds only once the digest carrying it is
-committed. In a `cuda` build a run that cannot be proved costs more than the run when it goes to
-the GPU pipeline: it fails there, and the process proves on the GPU again only after a restart
-(`ProveError::GpuPoisoned`; "Through the SDK" below).
+One that commits some words, or the digest of its claims twice, cannot be proved; one that never
+commits leaves its `verify_pico_proof` claims unchecked, because a claim binds only once the digest
+carrying it is committed.
 
 ## Using it
 
@@ -172,24 +170,48 @@ proved, and nothing there says why. The guest commits one digest over all its cl
 name what differs the host reads the claims themselves off the emulated run (the arrays each
 `VERIFY_PICO_PROOF` ecall points at) and uses the reading only if it folds to the digest the
 guest committed; where it does not, the reason is `ClaimMismatch::Unnamed`, with the two
-digests.
+digests. The reading needs the whole run in the host's memory, so ahead of the GPU pipeline (below)
+a run of more than 2^26 cycles is refused as `Unnamed` without it.
 
-A `cuda` build's GPU pipeline, which proves a whitelist-mode `Phase::Combine` or
-`Phase::Compress` run without sub-proofs, emulates while it proves, and a root it does not accept
-leaves the process unable to prove on the GPU until it restarts (`ProveError::GpuPoisoned`). So
-that one such job does not stop a proving service, a guest whose program holds `pico-sdk`'s
-`verify_pico_proof` call is emulated once before the pipeline starts and refused as in the last
-row. The call is recognised by the instruction that loads its syscall number, `li t0, 27`, so
-the cost is one more emulation for a run of any guest whose program has that instruction,
-whatever it is there for, and none for a program without it.
+In whitelist mode a `cuda` build proves a run to `Phase::Combine` or past it on the GPU pipeline,
+with sub-proofs or without. The deferred nodes come first: before the pipeline starts to emulate,
+the cards prove them side by side, each from the value the chain has reached at it
+(`DeferredMachine::prove_node`), and reduce them to one node, which later joins the global LogUp's.
+The deferred keys are off the cards again before the first chunk is on one. Everywhere else the
+nodes prove on the host, one after another (`DeferredMachine::prove_chain`).
 
-Two kinds of guest, given no sub-proof, are not refused before the pipeline; each fails in it,
-and the process has to be restarted:
+The pipeline emulates while it proves, so the checks that the table above makes after emulation (its
+second to fifth rows) are made there in an emulation of their own, before the pipeline starts: for
+every run given sub-proofs, and for a run given none of a guest whose program holds `pico-sdk`'s
+`verify_pico_proof` call. The call is recognised by the instruction that loads its syscall number,
+`li t0, 27`, so a run without sub-proofs costs one more emulation if its program has that
+instruction, whatever it is there for, and none otherwise.
 
-- one that makes the `VERIFY_PICO_PROOF` ecall with code of its own, which is not recognised
-  and so not emulated first;
-- one whose halt commits only part of its deferred digest: it is emulated first and let through,
-  since no chunk committed all eight words, and its run cannot be proved.
+A run on the pipeline needs the memory of every visible card. A card that another process holds
+fails it, as a rule while the cards are set up (`ProveError::Gpu`, which does not name the card),
+and leaves the process unable to prove on the GPU until it restarts. Where cards are shared,
+`CUDA_VISIBLE_DEVICES` has to name the free ones before the process starts.
+
+A chunk the pipeline cannot prove, or a root it does not accept, leaves the process unable to prove
+on the GPU until it restarts (`ProveError::GpuPoisoned`). So that a guest's commits do not stop a
+proving service this way, the SDK's runs are also stopped inside the pipeline, before a chunk is
+proved that commits in one of these ways, and the process goes on proving:
+
+| a chunk that | is refused as |
+|---|---|
+| commits a deferred digest with a word other than zero in a run given no sub-proof: a guest that makes the ecalls with code of its own | `ProveError::SubProofsMissing` |
+| commits some of a digest's eight words, or not each once: of the output's, or of the claims' in a run given no sub-proof (given some, `ProveError::DeferredDigestNotCommitted`, before the pipeline starts) | `ProveError::UnprovableCommits`, with the chunk |
+| commits a digest of zeros, the output's or the claims', after an earlier chunk committed one that is not zero, past the run's first 16 chunks or in its last: the run's public values keep the earlier one, and the chunk's do not match its ecalls | `ProveError::UnprovableCommits`, with the chunk; where the guest is emulated first, before the pipeline starts |
+| commits the digest of the claims after another chunk did, in a run given sub-proofs | `ProveError::UnprovableCommits`, before the pipeline starts, with the number of chunks |
+
+The words are compared as the guest passed them: one that only reduces to the expected word is
+another word, which the Ecall chip does not take either. Nothing else about a guest's commits is
+stopped here, so one whose run cannot be proved for another reason does leave the process unable to
+prove.
+
+The pipeline hands on a run's first 16 chunks, its last apart, with public values of their own, so
+there a chunk that commits a digest of zeros after another proves. Where the guest is emulated
+first, that emulation refuses it in any chunk.
 
 Three things the entry point cannot do for a guest:
 
@@ -259,22 +281,16 @@ does not verify.
 
 ## What is not wired yet
 
-- **The GPU pipeline.** `single_node_mle.sh`, the sweep and the distributed resident prover
-  neither build nor accept deferred nodes, and the tree they drive runs no
-  `check_deferred_prefix`. The SDK's entry point (above) is the one production caller of
-  `DeferredMachine`, and it proves the nodes on the host in every build: in a `cuda` build a run
-  with sub-proofs proves its RISC-V chunks and its compress proof on card 0 and its recursion
-  proofs on the CPU, as a run to the wrap proof does. The sub-proofs themselves, which are runs
-  without sub-proofs, go through the GPU pipeline there in whitelist mode.
-- **Nodes proved one after another.** `DeferredMachine::prove_chain` proves a node at a time, so
-  a run costs one node and about one more combine node per sub-proof.
+- **The command-line entry points.** `single_node_mle.sh`, the sweep and the distributed resident
+  prover give the pipeline no deferred node, and a two-machine run (`MLE_TWO_MACHINE`) refuses
+  them.
 
 ## Gates
 
-CI runs the fifteen marked CI, on the CPU build; the others are run by hand. The deferred examples
+CI runs the nineteen marked CI, on the CPU build; the others are run by hand. The deferred examples
 build with `--features cuda` too, which proves their riscv chunks on the GPU (the aggregator's then
 exercise the GPU Ecall tally), except `test_mle_deferred_split`, which builds its chunk contexts on
-the host and runs on the CPU build only. The last sixteen rows are `pico-prover`'s tests of its
+the host and runs on the CPU build only. The last twenty-two rows are `pico-prover`'s tests of its
 entry point (`sdk/prover/src/tests/deferred.rs`). One of them proves in CI, in a step of its own
 in `CPU · Host prover (core)`: a prover keeps the keys of what it has proved, and the runner's
 memory is what bounds a test that proves two runs on one prover. A refusal is tested without a
@@ -284,6 +300,10 @@ verifies, and are tested by hand only, in the whitelist test: a whitelist withou
 leaf, a file that names another program, an output that is not the proof's, and a root kept as a
 v3 envelope. The by-hand ones run with
 `cargo test --release -p pico-prover -- --ignored --test-threads=1 --nocapture tests::deferred`.
+What only a `cuda` build does with sub-proofs and with a guest's commits is tested in `tests::gpu`
+(`sdk/prover/src/tests/gpu.rs`), by hand on a card: the same command with `--features cuda` and
+`tests::gpu`. The rule by which the pipeline stops a guest's commits has its unit tests beside it
+(`emulator::riscv::commits` in `pico-vm`), which CI runs with the emulator's.
 `pico-vm`'s own unit tests of the apex verifier, whose checks the entry point's file check
 shares, run in `CPU · VK whitelist and VM pins`.
 
@@ -301,6 +321,10 @@ shares, run in `CPU · VK whitelist and VM pins`.
 | `tests::deferred::the_guests_claims_are_read_off_the_run` (CI) | emulation only, on the snapshot pipeline and on one interpreter: the claims read off the aggregator's run are the ones it was given, and fold to the digest it committed; a reading that does not fold to it names nothing |
 | `tests::deferred::each_kind_of_mismatch_has_its_own_name` (CI) | no run: the reason of a mismatch from the two lists, for a sub-proof missing or too many at the end or in the middle, another order, another program, another output; with the rest in another order as well, what is named is still the claim without a sub-proof or the sub-proof without a claim |
 | `tests::deferred::a_claim_pointer_at_the_top_of_the_address_space_is_read_in_bounds` (CI) | no run: the dwords the reader of a guest's claims visits for an array at the top of the address space, where a walk past the last dword would wrap to address zero |
+| `tests::deferred::claims_that_are_not_the_sub_proofs_are_refused_before_the_gpu_pipeline_would_start` (CI) | emulation only: what a `cuda` build runs ahead of the GPU pipeline refuses, for a run given sub-proofs, one missing, one too many, another order (without its name in a run too long to be kept), a guest that claims nothing and one that never commits its deferred digest, and lets the guest's claims in order through |
+| `tests::deferred::claims_seen_to_differ_are_refused_whatever_the_whole_run_shows` (CI) | no run: once the digest is seen to differ, the reading that names what differs cannot let the run through |
+| `tests::deferred::a_guest_without_output_is_refused_for_that_ahead_of_its_claims` (CI) | emulation only: on the on-chain path a guest that never commits its output is refused for that first, given its sub-proofs and given none |
+| `tests::deferred::a_digest_committed_in_two_chunks_is_refused_before_the_gpu_pipeline_would_start` (CI) | emulation only, on guests assembled in the test: the digest of the claims in two chunks is refused, and in one chunk with a zero digest in an earlier one it is not; a zero digest in a later chunk, of the output or of the claims, is refused; a part of the digest and another digest are refused by name |
 | `tests::deferred::a_guest_that_commits_claims_is_refused_before_the_gpu_pipeline_would_start` (CI) | emulation only: what a `cuda` build runs ahead of the GPU pipeline refuses the aggregator when it commits claims, on both emulation paths, lets it through when it claims nothing or never commits, and does not emulate a guest whose program has no `verify_pico_proof` call |
 | `tests::deferred::the_claims_of_a_run_of_many_chunks_are_read_across_its_cuts` (CI) | emulation only, forty claims over chunks of 2^12 cycles: the claims are read with their arrays on both sides of a chunk's end, and the digest off the chunk that commits it, which is not the first |
 | `tests::deferred::a_claims_program_is_read_reduced_into_the_field` (CI) | emulation only: a program id whose words the guest writes as themselves plus the modulus is read as the same program |
@@ -309,5 +333,7 @@ shares, run in `CPU · VK whitelist and VM pins`.
 | `tests::deferred::apex::verify_any_program_makes_every_check_but_the_programs` (CI) | on a 32-row proof made in the test: `verify_any_program` makes every check `verify` makes but the program's and returns the program the proof carries; `verify` still holds a root to its own program |
 | `tests::deferred::a_guest_that_never_commits_its_deferred_digest_proves_with_its_claim_unchecked` (by hand) | what the entry point cannot see: the aggregator with its commit of the deferred digest removed proves to a complete root without sub-proofs, and that root carries a zero deferred digest |
 | `tests::deferred::under_the_whitelist_sub_proofs_from_files_prove_to_compress_and_verify_standalone` (by hand) | under the shipped whitelist: two roots of fib written to files and read back by the aggregator's prover, one of them also taken as the v3 envelope `Proof::export_v3` gives; the run that claims them proves to compress and `pico_verifier::verify_compress` accepts it under the shipped compress key; refused are a file with its output, its program id, a public value, its key or a byte of its proof altered, a compress proof, and a root of dev mode, of another whitelist root or of a guest that claimed sub-proofs; a prover under a whitelist without the deferred leaf refuses a run with sub-proofs before it proves anything; the claims with no sub-proof are refused to combine and to compress, which in a `cuda` build is the emulation ahead of the GPU pipeline; a run without sub-proofs follows |
+| `tests::deferred::runs_with_and_without_a_sub_proof_follow_each_other_on_one_prover` (by hand) | under the shipped whitelist, one prover: a run without sub-proofs, one with a single sub-proof and one without again, each closed on its own chain and accepted by `pico_verifier::verify_compress` |
+| `tests::deferred::a_zero_digest_beside_the_digest_of_the_claims_proves` (by hand) | under the shipped whitelist, a guest assembled in the test that commits a zero deferred digest in one chunk and the digest of its claims in another |
 | `tests::deferred::prove_evm_with_sub_proofs_under_the_shipped_whitelist` (by hand) | the wrap path: the bundle is the whitelist's, under the embed key and embed proof shape of the soundness manifest, and its wrap constraints file is byte for byte the one of fib proved to wrap without sub-proofs, so one Groth16 or PLONK key set serves both |
-| `tests::deferred::a_tree_of_sixty_four_deferred_nodes_proves_and_verifies_standalone` (by hand) | one root claimed 64 times: a tree whose layers of odd size carry a node up unpaired |
+| `tests::deferred::a_tree_of_sixty_four_deferred_nodes_proves_and_verifies_standalone` (by hand) | one root claimed 64 times: in the CPU build a tree whose layers of odd size carry a node up unpaired, in a `cuda` build 64 nodes that reduce to one ahead of the pipeline |

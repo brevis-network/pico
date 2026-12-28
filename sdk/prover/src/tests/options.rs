@@ -81,6 +81,32 @@ fn build_rejects_a_zero_chunk_size() {
 /// the guest never runs against a stdin missing an element it will read.
 #[test]
 fn an_input_element_that_would_not_serialize_is_reported_by_execute() {
+    let err = small_builder()
+        .execute_chunked(unserializable())
+        .expect_err("an unserializable element must stop the run");
+    assert!(
+        matches!(err, ProveError::InvalidInput { index: 0, .. }),
+        "got {err}"
+    );
+}
+
+/// The GPU pipeline takes the input without its failure, so the check is made before it starts, of
+/// a guest that nothing emulates first either.
+#[test]
+fn an_input_element_that_would_not_serialize_is_reported_before_the_gpu_pipeline_would_start() {
+    let err = small_builder()
+        .build()
+        .expect("fib prover")
+        .precheck_claims(&unserializable(), &crate::prover::SubProofs::none(), false)
+        .expect_err("an unserializable element must stop the run");
+    assert!(
+        matches!(err, ProveError::InvalidInput { index: 0, .. }),
+        "got {err}"
+    );
+}
+
+/// An input whose one element would not serialize.
+fn unserializable() -> crate::Stdin {
     struct Unserializable;
 
     impl serde::Serialize for Unserializable {
@@ -91,14 +117,7 @@ fn an_input_element_that_would_not_serialize_is_reported_by_execute() {
 
     let mut stdin = crate::Stdin::new();
     stdin.write(&Unserializable);
-
-    let err = small_builder()
-        .execute_chunked(stdin)
-        .expect_err("an unserializable element must stop the run");
-    assert!(
-        matches!(err, ProveError::InvalidInput { index: 0, .. }),
-        "got {err}"
-    );
+    stdin
 }
 
 /// 24 is the first height past the backend maximum: its RS domain, `2^25`, does not exist in

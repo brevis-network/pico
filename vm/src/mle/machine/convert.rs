@@ -739,8 +739,6 @@ pub struct GpuConvertMachine {
     vk_verification: bool,
     /// The whitelist root pushed into every convert witness (whitelist mode).
     vk_root: Option<[Kb; 8]>,
-    /// The digest the tree's deferred nodes end on; zero when the tree has none.
-    final_deferred_digest: [Kb; DIGEST_SIZE],
     // Used only for the `ChipBehavior` methods; the FRI parts are dead. See `ConvertMachine::new`.
     chips: Vec<MetaChip<Kb, RecursionChipType<Kb>>>,
     riscv_vk: Arc<MultiStarkVerifyingKey<Sc>>,
@@ -792,7 +790,6 @@ impl GpuConvertMachine {
             engine: StarkEngine::new(params),
             vk_verification,
             vk_root: None,
-            final_deferred_digest: [Kb::ZERO; DIGEST_SIZE],
             chips: RecursionChipType::<Kb>::mle_recursion_chips(),
             riscv_vk,
             riscv_vm_vk,
@@ -805,11 +802,6 @@ impl GpuConvertMachine {
     pub fn set_vk_root(&mut self, root: [Kb; 8]) {
         assert!(self.vk_verification, "vk_root without vk_verification");
         self.vk_root = Some(root);
-    }
-
-    /// As [`ConvertMachine::set_final_deferred_digest`].
-    pub fn set_final_deferred_digest(&mut self, digest: [Kb; DIGEST_SIZE]) {
-        self.final_deferred_digest = digest;
     }
 
     /// Layouts cached on this card right now, and the cap. Device proving keys are the entries,
@@ -1037,8 +1029,9 @@ impl GpuConvertMachine {
         &self,
         proof: &Proof<Sc>,
         global_chain_in: [Kb; DIGEST_SIZE],
+        deferred_digest: [Kb; DIGEST_SIZE],
     ) -> eyre::Result<ProofWithVk> {
-        let prepared = self.prepare_one(proof, global_chain_in);
+        let prepared = self.prepare_one(proof, global_chain_in, deferred_digest);
         self.prove_prepared(prepared)
     }
 
@@ -1047,10 +1040,14 @@ impl GpuConvertMachine {
     ///
     /// `global_chain_in` is the global LogUp's chain value after the chunks before this one
     /// ([`chain_values`]).
+    ///
+    /// `deferred_digest` is the digest the tree's deferred nodes end on, the same for every leaf of
+    /// a tree; zero when it has none. A parameter and not state: the machine outlives the run.
     pub fn prepare_one(
         &self,
         proof: &Proof<Sc>,
         global_chain_in: [Kb; DIGEST_SIZE],
+        deferred_digest: [Kb; DIGEST_SIZE],
     ) -> GpuPreparedConvert {
         let t_extract = std::time::Instant::now();
         let layout = extract_recursion_vk_layout(&self.riscv_vk, Some(proof));
@@ -1083,7 +1080,7 @@ impl GpuConvertMachine {
             proof,
             Arc::clone(&entry.0),
             global_chain_in,
-            self.final_deferred_digest,
+            deferred_digest,
             self.vk_root,
         );
         let setup_ms = t1.elapsed().as_millis();

@@ -1,11 +1,11 @@
-//! The `cuda` build's `Phase::Combine` through the GPU pipeline.
+//! The `cuda` build's whitelist-mode runs through the GPU pipeline.
 //!
 //! Run on a GPU host with `cargo test --release -p pico-prover --features cuda -- --ignored
 //! --test-threads=1 --nocapture tests::gpu`.
 
 use super::fixture::{
-    assert_is_fib_output, run_child, run_child_within, shipped_whitelist, FIB_ELF, N, OTHER_ELF,
-    POSEIDON2_ELF,
+    assert_is_fib_output, run_child, run_child_within, shipped_whitelist, AGGREGATOR_ELF, FIB_ELF,
+    N, OTHER_ELF, POSEIDON2_ELF,
 };
 use crate::{prover::WHITELIST_LOG_STACKED_HEIGHT, Phase, ProveError, Prover, Stdin};
 
@@ -67,6 +67,46 @@ fn full_chunks_prove_with_chunk_size_unset() {
     let proof = prover.prove(stdin).expect("GPU combine");
     assert!(proof.binds_complete_execution());
     assert_eq!(proof.committed().as_bytes(), executed.committed_bytes);
+    // The proof reports the run the emulator reports. Its chunk proofs outnumber the execution
+    // chunks by the deferred records.
+    let chunk_proofs = proof.chunk_count().expect("a proved run counts its chunks");
+    assert!(chunk_proofs > executed.chunks as usize);
+    assert!(executed.misaligned_accesses > 0, "the count shows nothing");
+    assert_eq!(
+        proof.misaligned_accesses(),
+        Some(executed.misaligned_accesses)
+    );
+}
+
+/// `prove_to` past Compress takes the root from the pipeline too: the embed proof verifies, and
+/// carries the run's output and its counts, as the compress proof of a run that stops there does.
+/// Named to sort after the child-process tests: its prover keeps card memory in this process.
+#[cfg(feature = "multi-field-transcript")]
+#[test]
+#[ignore = "needs a GPU"]
+fn the_embed_proof_is_proved_from_the_pipelines_compress_proof() {
+    let mut prover = whitelist_prover(FIB_ELF);
+    let mut run = prover
+        .prove_to_keeping_earlier(Stdin::from(&N), Phase::Embed)
+        .expect("fib to embed");
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (1, 0));
+    let embed = run.pop().expect("the run's own proof is its last");
+    let root = run.pop().expect("a run to embed goes past combine");
+    assert!(run.is_empty(), "the pipeline hands back no RISC-V proof");
+    assert_eq!(
+        (root.phase(), embed.phase()),
+        (Phase::Combine, Phase::Embed)
+    );
+    let compress = prover
+        .prove_to(Stdin::from(&N), Phase::Compress)
+        .expect("fib to compress");
+    assert_eq!((prover.pipeline_runs(), prover.runs_proved()), (2, 0));
+    for proof in [&root, &embed, &compress] {
+        assert_is_fib_output(proof.committed().as_bytes(), N);
+        // One execution chunk and the record of its memory events.
+        assert_eq!(proof.chunk_count(), Some(2));
+        assert_eq!(proof.misaligned_accesses(), Some(0));
+    }
 }
 
 /// The interpreted AOT runtime, which a `cuda` build emulates with by default, runs the run the
@@ -442,12 +482,28 @@ fn a_failed_gpu_prove_poisons_later_proves() {
         return;
     }
 
+    let mut aggregator = whitelist_prover(AGGREGATOR_ELF);
     let mut fib = whitelist_prover(FIB_ELF);
     let first = fib.prove(Stdin::from(&N)).expect_err("a tampered run");
     assert!(matches!(first, ProveError::Gpu(_)), "got {first}");
 
     let second = fib.prove(Stdin::from(&N)).expect_err("a poisoned process");
     assert!(matches!(second, ProveError::GpuPoisoned), "got {second}");
+
+    // The aggregator is emulated ahead of the pipeline, and given no input that emulation fails:
+    // the process is refused before it.
+    let err = aggregator
+        .prove_to(Stdin::new(), Phase::Compress)
+        .expect_err("a poisoned process");
+    assert!(matches!(err, ProveError::GpuPoisoned), "got {err}");
+    #[cfg(feature = "multi-field-transcript")]
+    {
+        let err = aggregator
+            .prove_evm(Stdin::new())
+            .expect_err("a poisoned process");
+        assert!(matches!(err, ProveError::GpuPoisoned), "got {err}");
+    }
+    assert_eq!(aggregator.pipeline_runs(), 0);
     println!("{POISON_MARKER}");
 }
 
@@ -538,6 +594,515 @@ fn a_failing_guest_leaves_the_process_able_to_prove() {
     println!("{GUEST_MARKER}");
 }
 
+const COMMIT_CHILD_VAR: &str = "PICO_PROVER_GPU_COMMIT_CHILD";
+const COMMIT_MARKER: &str =
+    "[gpu] a guest whose commits cannot be proved left the process able to prove";
+
+/// A guest that commits a deferred digest no sub-proof backs, with nothing in its program to tell
+/// before the pipeline starts, that commits a digest in part, or that commits an output digest of
+/// zeros after another one, is stopped at the chunk that shows it: an ordinary error, no history
+/// slot held, and the process proves again. A deferred digest whose words only reduce to zero is
+/// one no sub-proof backs. The commit comes in the run's first chunk, and at the end of a run
+/// several times as long as the history slots hold. Each case in a child process, to Compress and
+/// to Wrap in turn.
+#[cfg(feature = "multi-field-transcript")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_guest_whose_commits_cannot_be_proved_leaves_the_process_able_to_prove() {
+    use std::num::NonZeroUsize;
+
+    use pico_vm::emulator::riscv::record_slots::slots_outstanding;
+
+    use super::{
+        assembled::{guest, whole, Step},
+        fixture::{shipped_whitelist_builder, SMALL_CHUNK},
+    };
+
+    const SLOTS: usize = 4;
+    let Ok(case) = std::env::var(COMMIT_CHILD_VAR) else {
+        for case in [
+            "whole short wrap",
+            "whole long compress",
+            "part short compress",
+            "part long wrap",
+            "unreduced short compress",
+            "zeros long compress",
+        ] {
+            run_child_within(
+                "tests::gpu::a_guest_whose_commits_cannot_be_proved_leaves_the_process_able_to_prove",
+                COMMIT_MARKER,
+                &[(COMMIT_CHILD_VAR, case.to_string())],
+                std::time::Duration::from_secs(600),
+            );
+        }
+        return;
+    };
+
+    let slots = NonZeroUsize::new(SLOTS).unwrap();
+    // The field's order.
+    const P: u32 = 0x7f00_0001;
+    let digest = if case.contains("unreduced") {
+        [P, 0, 0, 0, 0, 0, 0, 0]
+    } else {
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    };
+    let (words, zeros) = (whole(digest), whole([0; 8]));
+    let long = case.contains("long");
+    let spin = Step::Spin(10 * SLOTS as u32 * SMALL_CHUNK);
+    let steps = if case.contains("zeros") {
+        vec![Step::CommitOutput(&words), spin, Step::CommitOutput(&zeros)]
+    } else {
+        let commit = Step::CommitDeferred(if case.contains("part") {
+            &words[..5]
+        } else {
+            &words
+        });
+        if long {
+            vec![spin, commit]
+        } else {
+            vec![commit, Step::Spin(1)]
+        }
+    };
+    let elf = guest(&steps);
+    let builder = Prover::builder(&elf)
+        .shipped_whitelist()
+        .chunk_size(SMALL_CHUNK)
+        .gpu_event_pool_size(slots);
+    let chunks = builder
+        .execute_chunked(Stdin::new())
+        .expect("the guest halts with exit code 0")
+        .chunks as usize;
+    assert_eq!(long, chunks > 5 * SLOTS, "{chunks} chunks");
+    let mut prover = builder.build().expect("prover of the assembled guest");
+    let err = if case.contains("wrap") {
+        prover
+            .prove_evm(Stdin::new())
+            .expect_err("it cannot be proved")
+    } else {
+        prover
+            .prove_to(Stdin::new(), Phase::Compress)
+            .expect_err("it cannot be proved")
+    };
+    // A digest no sub-proof backs is named as the host path names it; the others have no name
+    // there.
+    let named = match &err {
+        ProveError::SubProofsMissing { committed } => {
+            *committed == digest && (case.contains("whole") || case.contains("unreduced"))
+        }
+        ProveError::UnprovableCommits(reason) => {
+            (case.contains("part") && reason.contains("commits a digest in part"))
+                || (case.contains("zeros") && reason.contains("a digest of zeros after"))
+        }
+        _ => false,
+    };
+    assert!(named, "{case}: got {err}");
+    assert_eq!(prover.pipeline_runs(), 1, "nothing refuses it before");
+    assert!(
+        matches!(slots_outstanding(), None | Some(0)),
+        "{:?} history slots still held",
+        slots_outstanding()
+    );
+
+    let mut fib = shipped_whitelist_builder()
+        .gpu_event_pool_size(slots)
+        .build()
+        .expect("fib prover");
+    for _ in 0..3 {
+        let proof = fib.prove(Stdin::from(&N)).expect("fib after the refusal");
+        assert_is_fib_output(proof.committed().as_bytes(), N);
+    }
+    println!("{COMMIT_MARKER}");
+}
+
+const OUTPUTS_CHILD_VAR: &str = "PICO_PROVER_GPU_OUTPUTS_CHILD";
+const OUTPUTS_MARKER: &str = "[gpu] a guest with two outputs left the process able to prove";
+
+/// A guest that commits two output digests other than zero, each in a chunk of its own, is not
+/// stopped: its chunks prove, and the root adds the two up, byte by byte. If a byte of the sum
+/// passes 255, as it all but always does for two hashes, the root is refused; if none does, no
+/// output bytes hash to the sum, and the run ends as one whose output is not bound to its proof.
+/// Both to Compress and to Wrap, and the process proves again. In a child process.
+#[cfg(feature = "multi-field-transcript")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_guest_that_commits_two_outputs_is_refused_and_leaves_the_process_able_to_prove() {
+    use super::{
+        assembled::{guest, whole, Step},
+        fixture::{shipped_whitelist_builder, SMALL_CHUNK},
+    };
+
+    if std::env::var(OUTPUTS_CHILD_VAR).is_err() {
+        run_child_within(
+            "tests::gpu::a_guest_that_commits_two_outputs_is_refused_and_leaves_the_process_able_to_\
+             prove",
+            OUTPUTS_MARKER,
+            &[(OUTPUTS_CHILD_VAR, "1".to_string())],
+            std::time::Duration::from_secs(600),
+        );
+        return;
+    }
+
+    for (first, second, past_a_byte) in [
+        ([1, 2, 3, 4, 5, 6, 7, 8], [9; 8], false),
+        ([0x7fff_f7ff; 8], [0x7fff_f7fe; 8], true),
+    ] {
+        let elf = guest(&[
+            Step::CommitOutput(&whole(first)),
+            Step::Spin(2 * SMALL_CHUNK),
+            Step::CommitOutput(&whole(second)),
+        ]);
+        let mut prover = Prover::builder(&elf)
+            .shipped_whitelist()
+            .chunk_size(SMALL_CHUNK)
+            .build()
+            .expect("prover of the assembled guest");
+        let refused = [
+            prover
+                .prove_to(Stdin::new(), Phase::Compress)
+                .expect_err("to compress"),
+            prover.prove_evm(Stdin::new()).expect_err("to wrap"),
+        ];
+        for err in refused {
+            let expected = if past_a_byte {
+                matches!(&err, ProveError::Verification { message, .. }
+                    if message.contains("not a byte"))
+            } else {
+                matches!(err, ProveError::CommittedValuesUnbound)
+            };
+            assert!(expected, "a byte past 255: {past_a_byte}, got {err}");
+        }
+        assert_eq!(prover.pipeline_runs(), 2, "nothing refuses it before");
+    }
+
+    let mut fib = shipped_whitelist_builder().build().expect("fib prover");
+    for _ in 0..3 {
+        let proof = fib.prove(Stdin::from(&N)).expect("fib after the refusal");
+        assert_is_fib_output(proof.committed().as_bytes(), N);
+    }
+    println!("{OUTPUTS_MARKER}");
+}
+
+const GROUPS_CHILD_VAR: &str = "PICO_PROVER_GPU_GROUPS_CHILD";
+const GROUPS_MARKER: &str = "[gpu] sub-proofs proved behind an odd and an even number of groups";
+
+/// The tree's prefix with a run's deferred nodes in it, over an odd and an even number of the global
+/// LogUp's groups: each chunk is a group of its own, and the two shapes the groups' reduction takes
+/// both come before the deferred nodes. The standalone verifier accepts both proofs. In a child
+/// process, for the group length.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_run_with_sub_proofs_proves_behind_an_odd_and_an_even_number_of_groups() {
+    use super::{
+        assembled::{guest, whole, Step},
+        deferred::{chain_of, claim, closed_on, fold, verify_compress_standalone},
+        fixture::SMALL_CHUNK,
+    };
+
+    if std::env::var(GROUPS_CHILD_VAR).is_err() {
+        run_child(
+            "tests::gpu::a_run_with_sub_proofs_proves_behind_an_odd_and_an_even_number_of_groups",
+            GROUPS_MARKER,
+            &[
+                (GROUPS_CHILD_VAR, "1".to_string()),
+                ("MLE_GLOBAL_LOGUP_GROUP_LEN", "1".to_string()),
+            ],
+        );
+        return;
+    }
+
+    let leaf = whitelist_prover(FIB_ELF)
+        .prove(Stdin::from(&N))
+        .expect("fib's root");
+    let claims = [claim(&leaf), claim(&leaf)];
+    let digest = whole(fold(&claims));
+    let mut counts = Vec::new();
+    for spins in [4, 5] {
+        let elf = guest(&[
+            Step::Spin(spins * SMALL_CHUNK),
+            Step::CommitDeferred(&digest),
+        ]);
+        let mut prover = Prover::builder(&elf)
+            .shipped_whitelist()
+            .chunk_size(SMALL_CHUNK)
+            .build()
+            .expect("prover of the assembled guest");
+        let proof = prover
+            .prove_to_with_sub_proofs(Stdin::new(), Phase::Compress, [&leaf, &leaf])
+            .expect("a guest that commits the digest of its two sub-proofs");
+        assert_eq!(chain_of(&proof), closed_on(&claims));
+        verify_compress_standalone(&prover, &proof).expect("the standalone verifier accepts it");
+        counts.push(proof.chunk_count().expect("a proved run counts its chunks"));
+    }
+    println!("[gpu] groups of one chunk, chunk proofs: {counts:?}");
+    assert!(counts.iter().all(|&count| count >= 4), "{counts:?}");
+    assert_ne!(counts[0] % 2, counts[1] % 2, "{counts:?}");
+    println!("{GROUPS_MARKER}");
+}
+
+const DEFERRED_KEY_CHILD_VAR: &str = "PICO_PROVER_GPU_DEFERRED_KEY_CHILD";
+const DEFERRED_KEY_MARKER: &str =
+    "[gpu] a card makes the whitelist's deferred key and proves with it";
+
+/// The deferred node's key made on a card is the one made on the host and the whitelist's leaf. A
+/// node proved with it verifies under the host's key. Once dropped, the key leaves nothing on the
+/// card. Then the memory of both on the card, printed: the key's, and what a node's proof adds to
+/// it at its peak. In child processes: one with the device's key and trace held to the host's
+/// (`MLE_KEYGEN_CROSSCHECK`, `MLE_RECURSION_TRACE_COMPARE`), and one without, for the readings: the
+/// comparison itself takes card memory.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_card_makes_the_whitelists_deferred_key() {
+    use std::time::Instant;
+
+    use pico_vm::mle::{
+        cuda_mle::runtime::{
+            memory_manager::{pool_bytes_for, reset_pool_high_water},
+            stream::device_synchronize,
+        },
+        machine::{
+            deferred::{chain_ends, chain_starts, DeferredMachine},
+            recursion::extract_recursion_vk_layout,
+            vk_map::{vk_identity, MleVkMap},
+        },
+        recursion_params_with_128_bits_security,
+    };
+
+    if std::env::var(DEFERRED_KEY_CHILD_VAR).is_err() {
+        for compare in [true, false] {
+            let compare = if compare { "1" } else { "0" }.to_string();
+            let out = run_child(
+                "tests::gpu::a_card_makes_the_whitelists_deferred_key",
+                DEFERRED_KEY_MARKER,
+                &[
+                    (DEFERRED_KEY_CHILD_VAR, "1".to_string()),
+                    ("MLE_KEYGEN_CROSSCHECK", compare.clone()),
+                    ("MLE_RECURSION_TRACE_COMPARE", compare.clone()),
+                ],
+            );
+            for line in out.lines().filter(|line| line.contains("[gpu] deferred")) {
+                println!("{line} (compared to the host: {compare})");
+            }
+        }
+        return;
+    }
+
+    let mut fib = whitelist_prover(FIB_ELF);
+    let leaf = fib.prove(Stdin::from(&N)).expect("fib's root");
+    let crate::proof::Payload::Combine(root) = &leaf.payload else {
+        panic!("a Phase::Combine proof carries the root");
+    };
+    let sub_proofs = [(**root).clone(), (**root).clone()];
+    let layout = extract_recursion_vk_layout(&root.1, Some(&root.0));
+    let (path, _) = shipped_whitelist();
+    let map = std::sync::Arc::new(MleVkMap::load_bin(&path));
+    let machine = || {
+        let mut machine = DeferredMachine::new(
+            recursion_params_with_128_bits_security(),
+            fib.riscv_vm_vk().clone(),
+            true,
+        );
+        machine.set_vk_map(std::sync::Arc::clone(&map));
+        machine
+    };
+    let mut on_host = machine();
+    let host = vk_identity(&on_host.preregister(&layout).expect("host keygen"));
+
+    let used = || {
+        device_synchronize().expect("synchronize card 0");
+        pool_bytes_for(0).used_total()
+    };
+    let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+    let starts = chain_starts(&sub_proofs).expect("the roots' public values");
+    // The second round is the readings': the first also fills caches the process keeps.
+    for round in 1..=2 {
+        let mut on_card = machine();
+        on_card.use_device();
+        let before = used();
+        reset_pool_high_water(0);
+        let t = Instant::now();
+        let card = vk_identity(&on_card.preregister(&layout).expect("device keygen"));
+        let keygen = t.elapsed();
+        let keyed = used();
+        let keygen_high = pool_bytes_for(0).used_high_total();
+        assert_eq!(card, host, "the card's key is not the host's");
+        let leaf = map.find(&card).expect("the card's key is a whitelist leaf");
+        println!("[gpu] deferred key, round {round}: leaf {leaf} of the whitelist");
+        for (sub_proof, start) in sub_proofs.iter().zip(&starts) {
+            reset_pool_high_water(0);
+            let t = Instant::now();
+            let node = on_card.prove_node(sub_proof, *start).expect("a node");
+            let proved = t.elapsed();
+            let high = pool_bytes_for(0).used_high_total();
+            assert_eq!(chain_ends(&node).expect("the node's values")[0], *start);
+            on_host.verify(&node).expect("the host's key verifies it");
+            println!(
+                "[gpu] deferred node, round {round}: {:.3}s, {:.0} MiB at its peak over the key",
+                proved.as_secs_f64(),
+                mib(high.saturating_sub(keyed)),
+            );
+        }
+        drop(on_card);
+        let left = used().saturating_sub(before);
+        println!(
+            "[gpu] deferred key, round {round}: {:.3}s, {:.0} MiB, {:.0} MiB at the keygen's peak; \
+             {:.0} MiB left once dropped",
+            keygen.as_secs_f64(),
+            mib(keyed - before),
+            mib(keygen_high.saturating_sub(before)),
+            mib(left),
+        );
+        assert!(left <= POOL_ROUNDING, "{left} bytes left on the card");
+    }
+    println!("{DEFERRED_KEY_MARKER}");
+}
+
+const DEFERRED_OOM_CHILD_VAR: &str = "PICO_PROVER_GPU_DEFERRED_OOM_CHILD";
+const DEFERRED_OOM_LEAF_VAR: &str = "PICO_PROVER_GPU_DEFERRED_OOM_LEAF";
+const DEFERRED_OOM_MARKER: &str =
+    "[gpu] deferred nodes that ran out of device memory left the process able to prove";
+
+/// A card that runs out of memory proving a run's deferred nodes ends the run with
+/// [`ProveError::GpuOutOfMemory`] and leaves the process able to prove, with sub-proofs and
+/// without: injected, which no allocator sees, at the first node and at a node after others are
+/// proved, both in the process's first run, and for real, with the card filled. The injected cases
+/// say where the memory ran out; the real one, where any stage of the run would fail, that the
+/// allocator's own failure is told apart and the process recovers from it. Each in a child process,
+/// on the sub-proof a first one writes to a file.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_run_whose_deferred_nodes_run_out_of_device_memory_leaves_the_process_able_to_prove() {
+    use pico_vm::{
+        emulator::riscv::record_slots::slots_outstanding,
+        mle::cuda_mle::runtime::{
+            d_buffer::DeviceBuffer,
+            memory_manager::take_device_oom_raised,
+            stream::{device_synchronize, take_last_error},
+        },
+    };
+
+    use super::deferred::{aggregator_stdin, claim};
+
+    let Ok(case) = std::env::var(DEFERRED_OOM_CHILD_VAR) else {
+        let leaf = std::env::temp_dir().join(format!("deferred-oom-leaf-{}", std::process::id()));
+        for (case, plan) in [
+            ("leaf", None),
+            ("first", Some("oom:deferred:1")),
+            ("later", Some("oom:deferred:5")),
+            ("real", None),
+        ] {
+            let mut envs = vec![
+                (DEFERRED_OOM_CHILD_VAR, case.to_string()),
+                (DEFERRED_OOM_LEAF_VAR, leaf.display().to_string()),
+            ];
+            envs.extend(plan.map(|plan| ("MLE_INJECT_FAILURE", plan.to_string())));
+            run_child(
+                "tests::gpu::a_run_whose_deferred_nodes_run_out_of_device_memory_leaves_the_process_\
+                 able_to_prove",
+                DEFERRED_OOM_MARKER,
+                &envs,
+            );
+        }
+        std::fs::remove_file(leaf).expect("remove the sub-proof");
+        return;
+    };
+
+    let path = std::env::var(DEFERRED_OOM_LEAF_VAR).expect("the sub-proof's path");
+    if case == "leaf" {
+        whitelist_prover(FIB_ELF)
+            .prove(Stdin::from(&N))
+            .and_then(|root| root.write(&path))
+            .expect("fib's root in a file");
+        println!("{DEFERRED_OOM_MARKER}");
+        return;
+    }
+    const SUB_PROOFS: usize = 8;
+    let mut prover = whitelist_prover(AGGREGATOR_ELF);
+    let leaf = prover
+        .verify_sub_proof(crate::ProofArtifact::read(&path).expect("the sub-proof's file"))
+        .expect("fib's root from the file");
+    let claims = vec![claim(&leaf); SUB_PROOFS];
+    let with_sub_proofs = |prover: &mut Prover| {
+        prover.prove_to_with_sub_proofs(
+            aggregator_stdin(&claims),
+            Phase::Compress,
+            [&leaf; SUB_PROOFS],
+        )
+    };
+    let mut filling: Vec<DeviceBuffer<u8>> = Vec::new();
+    if case == "real" {
+        // The machines a program's runs share are built, so that what runs out is the nodes'.
+        with_sub_proofs(&mut prover).expect("a run with the card to itself");
+        // Filled until an allocation fails, then opened up by less than the deferred key's keygen
+        // takes at its peak.
+        const BLOCK: usize = 64 << 20;
+        const BLOCKS_LEFT: usize = 4;
+        let block = || DeviceBuffer::with_capacity(BLOCK);
+        while let Ok(filled) = std::panic::catch_unwind(block) {
+            filling.push(filled);
+        }
+        filling.truncate(filling.len() - BLOCKS_LEFT);
+        // The failure this thread just had is not the run's.
+        take_device_oom_raised();
+        let _ = take_last_error();
+        device_synchronize().expect("synchronize card 0");
+    }
+    let err = with_sub_proofs(&mut prover).expect_err("no memory for the deferred nodes");
+    assert!(matches!(err, ProveError::GpuOutOfMemory(_)), "got {err}");
+    println!("[gpu] {case}: {err}");
+    drop(filling);
+    assert!(
+        matches!(slots_outstanding(), None | Some(0)),
+        "{:?} history slots still held",
+        slots_outstanding()
+    );
+    with_sub_proofs(&mut prover).expect("with sub-proofs after running out of memory");
+    prover
+        .prove_to(aggregator_stdin(&[]), Phase::Compress)
+        .expect("without sub-proofs after running out of memory");
+    with_sub_proofs(&mut prover).expect("with sub-proofs again");
+    println!("{DEFERRED_OOM_MARKER}");
+}
+
+const TWO_MACHINE_CHILD_VAR: &str = "PICO_PROVER_GPU_TWO_MACHINE_CHILD";
+const TWO_MACHINE_MARKER: &str = "[gpu] sub-proofs on two machines were refused and nothing broke";
+
+/// `MLE_TWO_MACHINE` asks for a run on two machines, which takes no sub-proof: refused before any
+/// device is touched, so the process proves again. In a child process, for the variable.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_run_with_sub_proofs_is_refused_on_two_machines() {
+    use super::deferred::{aggregator_stdin, claim};
+
+    if std::env::var(TWO_MACHINE_CHILD_VAR).is_err() {
+        run_child(
+            "tests::gpu::a_run_with_sub_proofs_is_refused_on_two_machines",
+            TWO_MACHINE_MARKER,
+            &[(TWO_MACHINE_CHILD_VAR, "1".to_string())],
+        );
+        return;
+    }
+
+    let leaf = whitelist_prover(FIB_ELF)
+        .prove(Stdin::from(&N))
+        .expect("fib's root");
+    let claims = [claim(&leaf)];
+    let mut prover = whitelist_prover(AGGREGATOR_ELF);
+    // Set and unset between runs, when no thread of the pipeline is alive to read it.
+    std::env::set_var("MLE_TWO_MACHINE", "1");
+    let err = prover
+        .prove_to_with_sub_proofs(aggregator_stdin(&claims), Phase::Compress, [&leaf])
+        .expect_err("two machines take no sub-proof");
+    std::env::remove_var("MLE_TWO_MACHINE");
+    assert!(
+        matches!(&err, ProveError::Gpu(message) if message.contains("MLE_TWO_MACHINE")),
+        "got {err}"
+    );
+    prover
+        .prove_to_with_sub_proofs(aggregator_stdin(&claims), Phase::Compress, [&leaf])
+        .expect("the same run on one machine");
+    println!("{TWO_MACHINE_MARKER}");
+}
+
 const OOM_CHILD_VAR: &str = "PICO_PROVER_GPU_OOM_CHILD";
 const OOM_MARKER: &str = "[gpu] a run that ran out of device memory left the process able to prove";
 
@@ -608,28 +1173,63 @@ fn a_run_that_runs_out_of_device_memory_leaves_the_process_able_to_prove() {
 }
 
 const STAGE_PANIC_CHILD_VAR: &str = "PICO_PROVER_GPU_STAGE_PANIC_CHILD";
+const STAGE_PANIC_LEAF_VAR: &str = "PICO_PROVER_GPU_STAGE_PANIC_LEAF";
 const STAGE_PANIC_MARKER: &str = "[gpu] a stage's own panic poisoned the process";
 
-/// A stage that panics other than by running out of memory still poisons the process: the run
-/// drains and fails, and the next prove is refused.
+/// A stage that panics other than by running out of memory poisons the process: the run drains and
+/// fails, and the next prove is refused. In the window, and before it, where a run's deferred nodes
+/// are proved on threads of their own. Each in a child process, on the sub-proof a first one writes
+/// to a file.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_stage_panic_still_poisons_the_process() {
-    if std::env::var(STAGE_PANIC_CHILD_VAR).is_err() {
-        run_child(
-            "tests::gpu::a_stage_panic_still_poisons_the_process",
-            STAGE_PANIC_MARKER,
-            &[
-                (STAGE_PANIC_CHILD_VAR, "1".to_string()),
-                ("MLE_INJECT_FAILURE", "panic:prove:1".to_string()),
-            ],
-        );
+    use super::deferred::{aggregator_stdin, claim};
+
+    let Ok(case) = std::env::var(STAGE_PANIC_CHILD_VAR) else {
+        let leaf = std::env::temp_dir().join(format!("stage-panic-leaf-{}", std::process::id()));
+        for (case, plan) in [
+            ("leaf", None),
+            ("window", Some("panic:prove:1")),
+            ("deferred", Some("panic:deferred:1")),
+        ] {
+            let mut envs = vec![
+                (STAGE_PANIC_CHILD_VAR, case.to_string()),
+                (STAGE_PANIC_LEAF_VAR, leaf.display().to_string()),
+            ];
+            envs.extend(plan.map(|plan| ("MLE_INJECT_FAILURE", plan.to_string())));
+            run_child_within(
+                "tests::gpu::a_stage_panic_still_poisons_the_process",
+                STAGE_PANIC_MARKER,
+                &envs,
+                std::time::Duration::from_secs(600),
+            );
+        }
+        std::fs::remove_file(leaf).expect("remove the sub-proof");
+        return;
+    };
+
+    let path = std::env::var(STAGE_PANIC_LEAF_VAR).expect("the sub-proof's path");
+    let mut fib = whitelist_prover(FIB_ELF);
+    if case == "leaf" {
+        fib.prove(Stdin::from(&N))
+            .and_then(|root| root.write(&path))
+            .expect("fib's root in a file");
+        println!("{STAGE_PANIC_MARKER}");
         return;
     }
-
-    let mut fib = whitelist_prover(FIB_ELF);
-    let first = fib.prove(Stdin::from(&N)).expect_err("an injected panic");
+    let first = if case == "deferred" {
+        let mut prover = whitelist_prover(AGGREGATOR_ELF);
+        let leaf = prover
+            .verify_sub_proof(crate::ProofArtifact::read(&path).expect("the sub-proof's file"))
+            .expect("fib's root from the file");
+        let claims = [claim(&leaf), claim(&leaf)];
+        prover.prove_to_with_sub_proofs(aggregator_stdin(&claims), Phase::Compress, [&leaf; 2])
+    } else {
+        fib.prove(Stdin::from(&N))
+    };
+    let first = first.expect_err("an injected panic");
     assert!(matches!(first, ProveError::Gpu(_)), "got {first}");
+    println!("[gpu] {case}: {first}");
     let second = fib.prove(Stdin::from(&N)).expect_err("a poisoned process");
     assert!(matches!(second, ProveError::GpuPoisoned), "got {second}");
     println!("{STAGE_PANIC_MARKER}");
@@ -803,4 +1403,79 @@ fn a_deferred_bound_of_one_parks_the_emulation_and_still_proves() {
         "the emulation never parked: {peak} waiting, parked {parked:?}"
     );
     println!("{DEFERRED_MARKER}");
+}
+
+/// What an allocator may round a card's pools by, far below the deferred key.
+const POOL_ROUNDING: u64 = 16 << 20;
+
+/// The deferred nodes leave nothing on the cards. In every run with sub-proofs, the first among
+/// them, the pools hold what they held before the nodes once the nodes' machines are dropped,
+/// where only a deferred key could be left.
+///
+/// And no run with sub-proofs ends with more on a card each time. A card caches the key of a
+/// recursion shape when it first proves one, and on several cards which card proves what differs by
+/// run, so either kind of run can still add a key, of the deferred key's size: what is asked for is
+/// one pair of runs, of ten, that ends with the same pools.
+#[test]
+#[ignore = "needs a GPU"]
+fn sub_proofs_leave_the_cards_pools_as_they_were() {
+    use pico_vm::mle::cuda_mle::runtime::{
+        context::set_device, memory_manager::pool_bytes_for, stream::device_synchronize,
+    };
+
+    use super::deferred::{aggregator_stdin, claim};
+
+    let leaf = whitelist_prover(FIB_ELF)
+        .prove(Stdin::from(&N))
+        .expect("fib's root");
+    let claims = [claim(&leaf), claim(&leaf), claim(&leaf)];
+    let mut prover = whitelist_prover(AGGREGATOR_ELF);
+    let cards = distributed_vm::mle::embed::gpu_resources()
+        .expect("the visible cards")
+        .cards;
+    let mut pools_after = |given: usize| -> Vec<u64> {
+        prover
+            .prove_to_with_sub_proofs(
+                aggregator_stdin(&claims[..given]),
+                Phase::Compress,
+                std::iter::repeat_n(&leaf, given),
+            )
+            .expect("a guest given the sub-proofs it claims");
+        if given > 0 {
+            let left = distributed_vm::mle::left_by_last_deferred_nodes();
+            println!("[gpu] bytes left by the deferred nodes: {left:?}");
+            assert_eq!(left.len(), cards.min(given));
+            assert!(
+                left.iter().all(|&left| left <= POOL_ROUNDING),
+                "the deferred nodes left {left:?} bytes on their cards"
+            );
+        }
+        let used = (0..cards)
+            .map(|card| {
+                set_device(card as i32).expect("bind a card");
+                device_synchronize().expect("synchronize it");
+                pool_bytes_for(card).used_total()
+            })
+            .collect();
+        set_device(0).expect("bind card 0");
+        used
+    };
+    const PAIRS: usize = 10;
+    pools_after(3);
+    let settled = (0..PAIRS).any(|pair| {
+        let without = pools_after(0);
+        let with = pools_after(3);
+        println!(
+            "[gpu] pair {pair}: pools in bytes after a run without sub-proofs {without:?}, with \
+             {with:?}"
+        );
+        without
+            .iter()
+            .zip(&with)
+            .all(|(without, with)| with.abs_diff(*without) <= POOL_ROUNDING)
+    });
+    assert!(
+        settled,
+        "in none of {PAIRS} pairs did a run with sub-proofs end with the pools of the run before it"
+    );
 }

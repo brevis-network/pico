@@ -37,6 +37,9 @@ use std::{
 
 use dashmap::DashMap;
 use p3_koala_bear::KoalaBear;
+pub use pico_vm::emulator::riscv::commits::UnprovableCommit;
+#[cfg(feature = "cuda")]
+use pico_vm::emulator::riscv::commits::{ChunkCommits, RunCommits};
 use pico_vm::{
     compiler::riscv::{
         compiler::{Compiler, SourceType},
@@ -543,9 +546,16 @@ fn stop_over_global_rows(
     if !embedded_run {
         panic!("{over}");
     }
+    stop_over_guest(over, slot, guest_failed);
+}
+
+/// Ends an embedded run over what its guest did: the first `reason` goes to `slot`, for the caller,
+/// and the run drains.
+#[cfg(feature = "cuda")]
+fn stop_over_guest<T>(reason: T, slot: &std::sync::Mutex<Option<T>>, guest_failed: &AtomicBool) {
     slot.lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert(over);
+        .get_or_insert(reason);
     guest_failed.store(true, Ordering::SeqCst);
     mle_abort_run();
 }
@@ -1179,14 +1189,16 @@ fn reduce_on_lanes(
                 let built = combines[card].build_node_ctx(prepared);
                 let node = combines[card]
                     .prove_built_node(built)
-                    .unwrap_or_else(|e| panic!("reducing the global LogUp's nodes failed: {e:#}"))
+                    .unwrap_or_else(|e| {
+                        panic!("reducing the nodes that lead the tree failed: {e:#}")
+                    })
                     .proof;
                 if verify {
                     combines[card]
                         .verify_node(&node.1, &node.0)
                         .unwrap_or_else(|e| {
                             panic!(
-                                "a node of the global LogUp's reduction failed self-verify: {e:?}"
+                                "a node over the nodes that lead the tree failed self-verify: {e:?}"
                             )
                         });
                 }
@@ -1200,6 +1212,158 @@ fn reduce_on_lanes(
         layer = next;
     }
     layer.pop()
+}
+
+/// Proves a run's deferred nodes and reduces them to the one node that follows the global LogUp's
+/// in the tree, on every card, or on as many as there are nodes if those are fewer, and checks that
+/// it carries the whole chain. `None` if a card's thread failed, which is the run's failure
+/// ([`watch::failure_message`]).
+///
+/// It runs before the run's window, on threads of its own: nothing else of the run is on the cards
+/// or in the scheduler then, whose dispatcher gives a run up after 300 s without a task, and a
+/// failure leaves nothing to drain. The deferred keys go with this function's machines, before the
+/// nodes are reduced, so no chunk ever shares a card with one.
+#[cfg(feature = "cuda")]
+fn prove_deferred_nodes(
+    deferred: DeferredSubProofs,
+    vm_vk: &RiscvVmVk,
+    vk_map: Option<&Arc<MleVkMap>>,
+    combines: &Arc<Vec<Arc<pico_vm::mle::machine::combine::GpuCombineMachine>>>,
+    verify: bool,
+) -> Option<SchedulerProof> {
+    use pico_vm::mle::{
+        cuda_mle::runtime::context::set_device,
+        machine::deferred::{chain_ends, chain_starts, DeferredMachine},
+    };
+    type Piece<T> = Box<dyn FnOnce(usize) -> T + Send>;
+
+    let t = Instant::now();
+    let DeferredSubProofs { roots, digest } = deferred;
+    let sub_proofs = roots.len();
+    let starts = chain_starts(&roots).unwrap_or_else(|e| panic!("the sub-proofs' chain: {e:#}"));
+    // No more cards than nodes: a card that proves none needs no key.
+    let cards = combines.len().min(sub_proofs);
+    let before = embed::pool_bytes_used_resetting_peak(cards);
+    let (pieces_tx, pieces_rx) = crossbeam::channel::unbounded::<PrefixPiece>();
+    let lanes: Vec<_> = (0..cards)
+        .map(|card| {
+            let pieces_rx = pieces_rx.clone();
+            thread::Builder::new()
+                .name(format!("mle-deferred-lane-{card}"))
+                .spawn_watched(move || {
+                    set_device(card as i32)
+                        .unwrap_or_else(|e| panic!("binding a lane to card {card} failed: {e:?}"));
+                    while let Ok(piece) = pieces_rx.recv() {
+                        if watch::failed() {
+                            break;
+                        }
+                        piece(card);
+                    }
+                })
+                .expect("spawn mle-deferred-lane")
+        })
+        .collect();
+    drop(pieces_rx);
+
+    // A machine to a card, made by the first piece that lands on it.
+    let machines: Arc<Vec<std::sync::Mutex<Option<DeferredMachine>>>> =
+        Arc::new((0..cards).map(|_| Default::default()).collect());
+    let nodes = roots
+        .into_iter()
+        .zip(starts)
+        .enumerate()
+        .map(|(i, (root, start))| {
+            let (machines, vm_vk) = (Arc::clone(&machines), vm_vk.clone());
+            let vk_map = vk_map.cloned();
+            let node: Piece<SchedulerProof> = Box::new(move |card| {
+                inject::at(inject::Stage::Deferred);
+                let mut slot = machines[card].lock().unwrap_or_else(|e| e.into_inner());
+                let machine = slot.get_or_insert_with(|| {
+                    let mut machine = DeferredMachine::new(
+                        pico_vm::mle::recursion_params_with_128_bits_security(),
+                        vm_vk,
+                        vk_map.is_some(),
+                    );
+                    if let Some(map) = vk_map {
+                        machine.set_vk_map(map);
+                    }
+                    machine.use_device();
+                    machine
+                });
+                let node = machine.prove_node(&root, start).unwrap_or_else(|e| {
+                    panic!("the deferred node of sub-proof {i} failed: sub-proof {i}: {e:#}")
+                });
+                // Early-failure net only, as for a combine node.
+                if verify {
+                    machine.verify(&node).unwrap_or_else(|e| {
+                        panic!("the deferred node of sub-proof {i} failed self-verify: {e:#}")
+                    });
+                }
+                node
+            });
+            node
+        })
+        .collect();
+    let proved = prefix_on_lanes(&pieces_tx, nodes);
+    // The nodes are back, or a lane gave up on them; a lane still at work holds its slot's lock.
+    for slot in machines.iter() {
+        drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+    let left = embed::pool_bytes_used_and_most(cards)
+        .iter()
+        .zip(&before)
+        .map(|((used, _), before)| used.saturating_sub(*before))
+        .collect();
+    *LEFT_BY_DEFERRED_NODES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = left;
+    let t_proved = t.elapsed();
+    let mut steps = Vec::new();
+    // Counted apart from the window's nodes: the block's shape statistics start after these.
+    let reduced = AtomicUsize::new(0);
+    let node = proved.and_then(|(nodes, times)| {
+        let ran = times.iter().map(|time| time.ran);
+        steps.push(format!(
+            "a node ran {:.3}s on average, {:.3}s at most",
+            ran.clone().sum::<Duration>().as_secs_f64() / sub_proofs as f64,
+            ran.max().unwrap_or_default().as_secs_f64()
+        ));
+        reduce_on_lanes(&pieces_tx, combines, nodes, &reduced, verify, &mut steps)
+    });
+    drop(pieces_tx);
+    for lane in lanes {
+        watch::join_draining(lane, || {});
+    }
+    if watch::failed() {
+        return None;
+    }
+    let node = node?;
+    let ends = chain_ends(&node).unwrap_or_else(|e| panic!("the deferred nodes' reduction: {e:#}"));
+    assert_eq!(
+        ends,
+        [Default::default(), digest],
+        "the deferred nodes' chain does not run from zero to the digest the leaves carry"
+    );
+    info!(
+        "MLE deferred nodes: {sub_proofs} proved in {:.3}s and reduced to one, over {} node(s), in \
+         {:.3}s: {}",
+        t_proved.as_secs_f64(),
+        reduced.into_inner(),
+        (t.elapsed() - t_proved).as_secs_f64(),
+        steps.join("; ")
+    );
+    const MIB: f64 = (1u64 << 20) as f64;
+    let after = embed::pool_bytes_used_and_most(cards);
+    for (card, (before, (after, most))) in before.into_iter().zip(after).enumerate() {
+        info!(
+            "MLE deferred nodes: card {card}'s pools held {:.0} MiB before them, {:.0} MiB at most, \
+             and hold {:.0} MiB after",
+            before as f64 / MIB,
+            most as f64 / MIB,
+            after as f64 / MIB,
+        );
+    }
+    Some(node)
 }
 
 /// The nodes over the secondary's groups, taken off the exchange as they come until, with this
@@ -1253,6 +1417,18 @@ pub struct BlockJob {
     /// The block this stdin proves. Carried only so a caller need not track it alongside.
     pub block: u64,
     pub stdin: EmulatorStdin,
+    /// The sub-proofs of a run whose guest claims any; `None` for any other run.
+    pub deferred: Option<DeferredSubProofs>,
+}
+
+/// The sub-proofs a run's guest claims, one deferred node to prove for each (`docs/deferred.md`),
+/// and what the nodes come to.
+pub struct DeferredSubProofs {
+    /// Complete roots with their keys, in the order of the guest's claims. Not empty.
+    pub roots: Vec<ProofWithVk>,
+    /// The digest the nodes' chain ends on, from zero: what every leaf of the tree carries, and
+    /// what the guest has to have committed.
+    pub digest: [KoalaBear; 8],
 }
 
 /// What one block produced, for a caller that has to report it somewhere rather than only log it.
@@ -1283,6 +1459,10 @@ pub struct BlockOutcome {
     /// The bytes the guest committed, from the emulation. Bound to a proof only by the root's
     /// `committed_value_digest`, which a verifier checks.
     pub committed: Vec<u8>,
+    /// The chunk proofs the run's tree stands on, one per emulation record.
+    pub chunks: usize,
+    /// The guest's misaligned loads and stores outside unconstrained blocks, from the emulation.
+    pub misaligned_accesses: u64,
     /// Embedded runs only: the guest failed, or a chunk of it was refused, and the run was
     /// drained rather than proved. Nothing it held is left behind, so the next block proves normally.
     pub guest_failure: Option<GuestFailure>,
@@ -1304,6 +1484,8 @@ pub enum GuestFailure {
     CatchAllShape(pico_vm::mle::machine::riscv::CatchAllShape),
     /// The block's chunks hold more cross-chunk events than one tree's global LogUp may count.
     TooManyGlobalRows(TooManyGlobalRows),
+    /// A chunk commits a digest in a way that cannot be proved.
+    Commit(UnprovableCommit),
 }
 
 /// A block passed the global LogUp's real-row limit (`global_logup::MAX_COUNT`, in its units):
@@ -1333,6 +1515,7 @@ impl fmt::Display for GuestFailure {
             Self::Panicked(message) => write!(f, "the emulation panicked: {message}"),
             Self::CatchAllShape(e) => write!(f, "{e}"),
             Self::TooManyGlobalRows(e) => write!(f, "{e}"),
+            Self::Commit(e) => write!(f, "{e}"),
         }
     }
 }
@@ -1489,6 +1672,21 @@ pub fn last_run_deferred_records() -> (usize, Duration) {
     *LAST_DEFERRED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The bytes each card's pools grew by over the last run's deferred nodes, read once their machines
+/// were dropped and before anything else of the run was on a card: what those nodes left behind.
+/// For tests.
+#[cfg(feature = "cuda")]
+static LEFT_BY_DEFERRED_NODES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "cuda")]
+#[doc(hidden)]
+pub fn left_by_last_deferred_nodes() -> Vec<u64> {
+    LEFT_BY_DEFERRED_NODES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
 /// Joins a pipeline thread; `None` if it panicked. The CLI gives up on the run's first failure,
 /// since its panic hook ends the process; an embedded run waits for the thread, and while the run
 /// stops it drops the prepared chunks, whose history slots the emulation needs to reach its stop.
@@ -1610,6 +1808,42 @@ fn mle_two_machine_requested() -> bool {
             !(v.is_empty() || v == "0" || v == "false")
         })
         .unwrap_or(false)
+}
+
+/// Refuses a run given `sub_proofs` sub-proofs that the pipeline cannot prove: an empty list has no
+/// node to prove, and of two machines neither's prefix stage takes the nodes from the other, and
+/// the secondary's leaves would carry the zero digest. `None` is a run without sub-proofs.
+#[cfg(any(feature = "cuda", test))]
+fn refuse_deferred_run(sub_proofs: Option<usize>, two_machine: bool) -> Result<(), String> {
+    match sub_proofs {
+        Some(0) => Err("a run with sub-proofs was given an empty list of them".into()),
+        Some(_) if two_machine => Err(
+            "a run with sub-proofs proves on one machine, and MLE_TWO_MACHINE asks for two".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod refuse_deferred_run_tests {
+    use super::refuse_deferred_run;
+
+    #[test]
+    fn only_a_run_with_sub_proofs_is_refused_on_two_machines() {
+        let refused = refuse_deferred_run(Some(1), true).expect_err("on two machines");
+        assert!(refused.contains("MLE_TWO_MACHINE"), "got {refused}");
+        for (sub_proofs, two_machine) in [(Some(1), false), (None, true), (None, false)] {
+            assert_eq!(refuse_deferred_run(sub_proofs, two_machine), Ok(()));
+        }
+    }
+
+    #[test]
+    fn an_empty_list_of_sub_proofs_is_refused() {
+        for two_machine in [false, true] {
+            let refused = refuse_deferred_run(Some(0), two_machine).expect_err("an empty list");
+            assert!(refused.contains("an empty list"), "got {refused}");
+        }
+    }
 }
 
 /// Two prover lanes per card — riscv and recursion — unless `MLE_RECURSION_LANE=0` asks for one.
@@ -3745,9 +3979,10 @@ fn run_pipeline(
 
     let t_total = Instant::now();
     // Host-side verification of the intermediate proofs: riscv chunks, converts, combine nodes,
-    // the global LogUp's nodes and their reduction, and the root when compress follows. (A group
-    // proof of the global LogUp is verified by its node.) The final proof (the root under
-    // `--step combine`, the compress proof under `--step compress`) is accepted either way.
+    // the global LogUp's nodes and the deferred ones with their reductions, and the root when
+    // compress follows. (A group proof of the global LogUp is verified by its node.) The final
+    // proof (the root under `--step combine`, the compress proof under `--step compress`) is
+    // accepted either way.
     let verify = env_flag("MLE_VERIFY");
     // Negative-test hook: tamper one cross-chunk pass-through cell, so that the chunks' events no
     // longer balance. With a tree, the prefix stage sees the global LogUp's sums not add up to
@@ -3762,10 +3997,20 @@ fn run_pipeline(
     let t_load = Instant::now();
     // A caller-supplied block wins over the fixture selector: the ethproofs entry has already
     // turned RSP's `input_buffer` into a stdin and there is no file for it to name.
-    let stdin = match job {
-        Some(job) => job.stdin,
-        None => stdin_for_block(cfg, cfg.n),
+    let (stdin, deferred_sub_proofs) = match job {
+        Some(job) => (job.stdin, job.deferred),
+        None => (stdin_for_block(cfg, cfg.n), None),
     };
+    // What every leaf carries: zero in a run without sub-proofs.
+    #[cfg(feature = "cuda")]
+    let deferred_digest: [KoalaBear; 8] = deferred_sub_proofs
+        .as_ref()
+        .map_or_else(Default::default, |deferred| deferred.digest);
+    #[cfg(not(feature = "cuda"))]
+    assert!(
+        deferred_sub_proofs.is_none(),
+        "the CPU build proves no tree, so it takes no sub-proof"
+    );
     info!(
         "MLE program load done in {:.3}s",
         t_load.elapsed().as_secs_f64()
@@ -4141,6 +4386,32 @@ fn run_pipeline(
     if embedded.is_some() {
         embed::mark_run_start(prover_count);
     }
+    #[cfg(feature = "cuda")]
+    let deferred_node = match deferred_sub_proofs {
+        None => None,
+        Some(deferred) => {
+            // Its caller is the one that turns a failure here into an error.
+            assert!(embedded.is_some(), "sub-proofs are an embedded run's");
+            let combines = Arc::new(resident.combines.clone());
+            let vm_vk = resident
+                .riscv_vm_vk
+                .as_ref()
+                .expect("an embedded run goes to combine, which has the exe identity");
+            let Some(node) =
+                prove_deferred_nodes(deferred, vm_vk, resident.vk_map.as_ref(), &combines, verify)
+            else {
+                let stage_failure = watch::failure_message();
+                info!("MLE run ended over its deferred nodes: {stage_failure:?}");
+                // The caller's thread, which a later prove of its own on card 0 expects there.
+                let _ = pico_vm::mle::cuda_mle::runtime::context::set_device(0);
+                return BlockOutcome {
+                    stage_failure,
+                    ..Default::default()
+                };
+            };
+            Some(node)
+        }
+    };
     // Rebound with the names the pipeline below already uses, so the proving window is untouched
     // by the hoist. Every one of these is an `Arc` clone.
     let program = Arc::clone(&resident.program);
@@ -4171,8 +4442,8 @@ fn run_pipeline(
     // A chunk's table is committed as the chunk is traced, so the second phase starts when the
     // last chunk's proof does. Committing each table as its record leaves the emulator would
     // start it earlier, at a GPU task a chunk in the middle of the block; that is not done.
-    // Combine nodes the prefix stage proves on its own, reducing the global LogUp's nodes: they
-    // go through a card's combine machine without being tasks of the tree.
+    // Combine nodes the prefix stage proves on its own, reducing the nodes that lead the tree:
+    // they go through a card's combine machine without being tasks of the tree.
     #[cfg(feature = "cuda")]
     let prefix_reduction_nodes = Arc::new(AtomicUsize::new(0));
     #[cfg(feature = "cuda")]
@@ -4276,7 +4547,7 @@ fn run_pipeline(
                     let layer = std::iter::once(image)
                         .chain(groups.into_values().rev().map(|(_, node)| node))
                         .collect();
-                    let Some(prefix) = reduce_on_lanes(
+                    let Some(mut prefix) = reduce_on_lanes(
                         &lanes,
                         &combines,
                         layer,
@@ -4286,6 +4557,20 @@ fn run_pipeline(
                     ) else {
                         return;
                     };
+                    // The deferred nodes come between the global LogUp's and the first chunk.
+                    if let Some(node) = deferred_node {
+                        let Some(joined) = reduce_on_lanes(
+                            &lanes,
+                            &combines,
+                            vec![prefix, node],
+                            &reduction_nodes,
+                            verify,
+                            &mut steps,
+                        ) else {
+                            return;
+                        };
+                        prefix = joined;
+                    }
                     info!("MLE global LogUp pieces: {}", steps.join("; "));
                     info!(
                         "MLE global LogUp: the tree's prefix proved over {chunks} chunk(s) in \
@@ -4479,7 +4764,8 @@ fn run_pipeline(
     // `NUM_THREADS > 1` in the emulator — so it is the stamp that downstream restores order from.
     // Where the stamp comes from is at the send below.
     let (record_tx, record_rx) = crossbeam::channel::unbounded::<(usize, EmulationRecord)>();
-    // Set once the guest's emulation fails in an embedded run: the run drains instead of proving.
+    // Set once an embedded run's guest fails, in its emulation or by a chunk that a preparer
+    // refuses: the run drains instead of proving.
     let guest_failed = Arc::new(AtomicBool::new(false));
     // Set by a riscv preparer that refuses a chunk's shape in an embedded run; drains the same way.
     let refused_shape = Arc::new(std::sync::Mutex::new(
@@ -4489,6 +4775,12 @@ fn run_pipeline(
     // limit in an embedded run; drains the same way.
     let over_global_row_count = Arc::new(std::sync::Mutex::new(None::<TooManyGlobalRows>));
     let embedded_run = embedded.is_some();
+    // Set by the riscv preparer whose chunk commits a digest in a way that cannot be proved, in an
+    // embedded run; drains the same way.
+    #[cfg(feature = "cuda")]
+    let unprovable_commit = Arc::new(std::sync::Mutex::new(None::<UnprovableCommit>));
+    #[cfg(feature = "cuda")]
+    let run_commits = embedded_run.then(|| Arc::new(RunCommits::new(deferred_digest)));
     // Two machines: the chunks the other machine traces reach this machine's chain on a thread
     // of their own, which ends with the chain whole, or at `peer_chunks_done`.
     #[cfg(feature = "cuda")]
@@ -4544,8 +4836,7 @@ fn run_pipeline(
                     if watch::failed() {
                         panic!("emulation stopped: the pipeline failed");
                     }
-                    // A preparer refused a chunk, for its shape or for the block's limit on
-                    // cross-chunk rows: the run fails whatever comes next.
+                    // A preparer refused a chunk: the run fails whatever comes next.
                     if refused.load(Ordering::SeqCst) {
                         panic!("emulation stopped: a preparer refused a chunk");
                     }
@@ -4584,7 +4875,12 @@ fn run_pipeline(
                 // `.expect`, and ethproofs requires `proving_cycles` on every submission, so there
                 // was no way to fill that field without re-emulating the block.
                 match run {
-                    Ok(Ok((_reports, total_cycles, pv_stream))) => Ok((total_cycles, pv_stream)),
+                    Ok(Ok((reports, total_cycles, pv_stream))) => {
+                        // Each report carries the running count, and they come in the order the
+                        // workers finished, so the run's total is the largest and not the last.
+                        let misaligned = reports.iter().map(|r| r.misaligned_accesses).max();
+                        Ok((total_cycles, pv_stream, misaligned.unwrap_or(0)))
+                    }
                     // An embedded caller gets the guest's failure back and the run drains; the
                     // CLI still stops on it.
                     Ok(Err(e)) if embedded_run => Err(GuestFailure::Emulation(e)),
@@ -4601,12 +4897,12 @@ fn run_pipeline(
                     Err(payload) => std::panic::resume_unwind(payload),
                 }
             };
-            let (emulated_cycles, committed, failure) = match emulated {
-                Ok((cycles, committed)) => (cycles, committed, None),
+            let (emulated_cycles, committed, misaligned, failure) = match emulated {
+                Ok((cycles, committed, misaligned)) => (cycles, committed, misaligned, None),
                 Err(failure) => {
                     guest_failed.store(true, Ordering::SeqCst);
                     mle_abort_run();
-                    (0, Vec::new(), Some(failure))
+                    (0, Vec::new(), 0, Some(failure))
                 }
             };
             if corrupt_memory && failure.is_none() && !corrupted.load(Ordering::Relaxed) {
@@ -4615,7 +4911,13 @@ fn run_pipeline(
                 );
             }
             vram_probe("emu_end", iteration.unwrap_or(0), prover_count);
-            (t.elapsed(), emulated_cycles, committed, failure)
+            (
+                t.elapsed(),
+                emulated_cycles,
+                committed,
+                misaligned,
+                failure,
+            )
         })
         .expect("spawn mle-emulate")
     };
@@ -4667,6 +4969,9 @@ fn run_pipeline(
             #[cfg(feature = "cuda")]
             let (global_row_count, over_global_row_count) =
                 (global_row_count.clone(), Arc::clone(&over_global_row_count));
+            #[cfg(feature = "cuda")]
+            let (run_commits, unprovable_commit) =
+                (run_commits.clone(), Arc::clone(&unprovable_commit));
             let deferred = Arc::clone(&deferred);
             hs.push(
                 thread::Builder::new()
@@ -4749,6 +5054,18 @@ fn run_pipeline(
                                     &guest_failed,
                                 );
                                 continue;
+                            }
+                            // So does a chunk whose commits cannot be proved.
+                            #[cfg(feature = "cuda")]
+                            if let Some(commits) =
+                                run_commits.as_ref().filter(|_| chunk.record.is_cpu_chunk)
+                            {
+                                if let Err(reason) =
+                                    commits.add(idx, ChunkCommits::of(&chunk.record))
+                                {
+                                    stop_over_guest(reason, &unprovable_commit, &guest_failed);
+                                    continue;
+                                }
                             }
                             let cost = chunk.cost;
                             // Stamps need not arrive ascending: the store is a map and
@@ -4898,7 +5215,8 @@ fn run_pipeline(
                                     panic!("binding preparer to card {card} failed: {e:?}")
                                 });
                             inject::at(inject::Stage::Convert);
-                            let prepared = machines[card].prepare_one(&riscv_proof, chain_in);
+                            let prepared =
+                                machines[card].prepare_one(&riscv_proof, chain_in, deferred_digest);
                             info!("[mle-convert-preparer-{p}] chunk {chunk_idx} prepared");
                             // Built here, off the prover lane, so the prover never queues behind
                             // a ~10 ms build.
@@ -5527,14 +5845,15 @@ fn run_pipeline(
     drop(combine_task_tx);
     drop(combine_ready_rxs);
 
-    let (emulate_wall, emulated_cycles, committed, guest_failure) = join_stage(
-        emulate_handle,
-        "emulate thread",
-        embedded_run,
-        &store,
-        &guest_failed,
-    )
-    .unwrap_or_default();
+    let (emulate_wall, emulated_cycles, committed, misaligned_accesses, guest_failure) =
+        join_stage(
+            emulate_handle,
+            "emulate thread",
+            embedded_run,
+            &store,
+            &guest_failed,
+        )
+        .unwrap_or_default();
     vram_probe("emulate_joined", iteration.unwrap_or(0), prover_count);
     let (chunk_count, prepare_wall) = join_stage(
         preparer_handle,
@@ -5545,7 +5864,7 @@ fn run_pipeline(
     )
     .unwrap_or_default();
     // A refusal stops the emulation, so it outranks the failure that stop reports.
-    let guest_failure = refused_shape
+    let refusal = refused_shape
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
@@ -5556,8 +5875,16 @@ fn run_pipeline(
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .map(GuestFailure::TooManyGlobalRows)
-        })
-        .or(guest_failure);
+        });
+    #[cfg(feature = "cuda")]
+    let refusal = refusal.or_else(|| {
+        unprovable_commit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .map(GuestFailure::Commit)
+    });
+    let guest_failure = refusal.or(guest_failure);
     vram_probe("after_preparer", iteration.unwrap_or(0), prover_count);
     info!(
         "MLE emulate done in {:.3}s, prepare in {:.3}s ({chunk_count} chunk(s))",
@@ -6151,6 +6478,8 @@ fn run_pipeline(
         root: root_export,
         compress: compress_export,
         committed,
+        chunks: chunk_count,
+        misaligned_accesses,
         guest_failure: None,
         stage_failure: None,
     }

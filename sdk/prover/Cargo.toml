@@ -62,13 +62,14 @@ aot = ["pico-vm/aot-emulator", "pico-aot-runtime/loader"]
 bigint-rug = ["pico-vm/bigint-rug"]
 tcmalloc = ["pico-vm/tcmalloc"]
 mmap-memory = ["pico-vm/mmap-memory"]
-# A whitelist-mode run to `Phase::Combine` or `Phase::Compress` without sub-proofs proves its root
-# on every visible card through `distributed-vm`, and the compress layer on card 0; any other mode
-# or phase, and any run with sub-proofs, proves its RISC-V chunks and compress proof on card 0 and
-# convert, the deferred nodes and combine on the CPU, since `pico-vm/cuda` swaps the RISC-V and
-# compress proving engine process-wide. Emulation and `execute` stay on the CPU, on the AOT runtime
-# interpreting every block (`ProverBuilder::interpreted_aot_runtime`). Needs the CUDA Toolkit and an
-# NVIDIA GPU.
+# A whitelist-mode run to `Phase::Combine` or past it proves its root on every visible card through
+# `distributed-vm`, the deferred nodes of its sub-proofs among it, and the compress layer on card
+# 0; it needs the memory of each of those cards, so where cards are shared `CUDA_VISIBLE_DEVICES`
+# has to name the free ones. Any other mode or phase proves its RISC-V chunks and compress proof on
+# card 0 and convert, the deferred nodes and combine on the CPU, since `pico-vm/cuda` swaps the
+# RISC-V and compress proving engine process-wide. The embed proof proves on the CPU. Emulation and
+# `execute` stay on the CPU, on the AOT runtime interpreting every block
+# (`ProverBuilder::interpreted_aot_runtime`). Needs the CUDA Toolkit and an NVIDIA GPU.
 cuda = [
     "pico-vm/cuda",
     "dep:distributed-vm",

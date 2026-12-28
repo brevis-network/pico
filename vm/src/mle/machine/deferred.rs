@@ -47,17 +47,31 @@ use pico_mle_core::{
     config::soundness::{admit_production_vk, UnderBudgetError},
     keygen::types::{MultiStarkProvingKey, MultiStarkVerifyingKey},
     protocol::proof::Proof,
-    prover::DeviceDataTransporter,
+    prover::{DeviceDataTransporter, DeviceMultiStarkProvingKey},
     StarkEngine, SystemParams,
 };
 
+#[cfg(feature = "cuda")]
+use crate::mle::machine::recursion::gpu;
+
 /// One lazily-keygen'd deferred shape: `(child layout, program, pk, vk)`.
-pub type DeferredPkEntry = (
+type DeferredPkEntry = (
     RecursionVkLayout,
     Arc<RecursionProgram<Kb>>,
-    MultiStarkProvingKey<Sc>,
+    DeferredKey,
     Arc<MultiStarkVerifyingKey<Sc>>,
 );
+
+/// A node's proving key, where the machine proves: on the host, or on the GPU it was told to use
+/// ([`DeferredMachine::use_device`]).
+enum DeferredKey {
+    Host(MultiStarkProvingKey<Sc>),
+    #[cfg(feature = "cuda")]
+    Device(DeviceMultiStarkProvingKey<gpu::GpuPbKb>),
+}
+
+/// The host keys of a chain, each as the host engine proves with it, by their index in the machine.
+type HostKeys = HashMap<usize, DeviceMultiStarkProvingKey<<Engine as StarkEngine>::PB>>;
 
 pub struct DeferredMachine {
     pub engine: Engine,
@@ -82,6 +96,10 @@ pub struct DeferredMachine {
     zero_denominator: bool,
     /// Test hook: every key of this machine carries this pre-hash, not its own.
     forged_pre_hash: Option<[Kb; DIGEST_SIZE]>,
+    /// The GPU engine the nodes are keygen'd and proved with, once [`Self::use_device`] was
+    /// called. Verifying stays on the host.
+    #[cfg(feature = "cuda")]
+    device: Option<gpu::GpuEngineKb>,
 }
 
 impl DeferredMachine {
@@ -100,7 +118,21 @@ impl DeferredMachine {
             global_chain: pico_mle_core::global_logup::chain_iv(),
             zero_denominator: false,
             forged_pre_hash: None,
+            #[cfg(feature = "cuda")]
+            device: None,
         }
+    }
+
+    /// Keygen and prove the nodes on a GPU from here on: the card the calling thread is bound to
+    /// when it keygens or proves. Before the first keygen, so no key of this machine is a host one.
+    #[cfg(feature = "cuda")]
+    pub fn use_device(&mut self) {
+        assert!(self.pks.is_empty(), "use_device after a keygen");
+        assert!(
+            self.forged_pre_hash.is_none(),
+            "a forged pre-hash is a host key's"
+        );
+        self.device = Some(StarkEngine::new(self.engine.params().clone()));
     }
 
     /// Negative tests only: let a sub-proof the host checks would refuse reach the circuit, which
@@ -149,6 +181,8 @@ impl DeferredMachine {
             self.pks.is_empty(),
             "forge_pre_hash_for_testing after a keygen"
         );
+        #[cfg(feature = "cuda")]
+        assert!(self.device.is_none(), "a forged pre-hash is a host key's");
         self.forged_pre_hash = Some(pre_hash);
     }
 
@@ -206,17 +240,51 @@ impl DeferredMachine {
             stats.get("ExtAlu").copied().unwrap_or(0),
             stats.values().sum::<usize>(),
         );
-        let airs = recursion_air_refs_with_preprocessed(&program);
+        #[cfg(feature = "cuda")]
+        let on_device = self
+            .device
+            .as_ref()
+            .map(|engine| self.keygen_on_device(engine, &program));
+        #[cfg(feature = "cuda")]
+        let keyed = on_device.unwrap_or_else(|| self.keygen_on_host(&program));
+        #[cfg(not(feature = "cuda"))]
+        let keyed = self.keygen_on_host(&program);
+        let (key, vk, backend) = keyed;
+        admit_production_vk("deferred", backend, &vk)?;
+        self.pks.push((layout.clone(), program, key, Arc::new(vk)));
+        Ok(self.pks.len() - 1)
+    }
+
+    fn keygen_on_host(
+        &self,
+        program: &Arc<RecursionProgram<Kb>>,
+    ) -> (DeferredKey, MultiStarkVerifyingKey<Sc>, &'static str) {
+        let airs = recursion_air_refs_with_preprocessed(program);
         let (mut pk, mut vk) = self.engine.keygen_merged_preprocessed(&airs);
-        admit_production_vk("deferred", "cpu", &vk)?;
         if let Some(pre_hash) = self.forged_pre_hash {
             // The prover's transcript starts from the proving key's copy, the verifier's from
             // the verifying key's.
             pk.vk_pre_hash = pre_hash;
             vk.pre_hash = pre_hash;
         }
-        self.pks.push((layout.clone(), program, pk, Arc::new(vk)));
-        Ok(self.pks.len() - 1)
+        (DeferredKey::Host(pk), vk, "cpu")
+    }
+
+    #[cfg(feature = "cuda")]
+    fn keygen_on_device(
+        &self,
+        engine: &gpu::GpuEngineKb,
+        program: &Arc<RecursionProgram<Kb>>,
+    ) -> (DeferredKey, MultiStarkVerifyingKey<Sc>, &'static str) {
+        let (vk, d_pk) = gpu::keygen_recursion_gpu(
+            engine,
+            program,
+            &self.chips,
+            crate::mle::machine::riscv::bound_device(),
+        );
+        // The recursion AIRs' kernels: compiled once per process, as for a convert key.
+        cuda_mle::warmup_jit_kernels::<cuda_mle::hash_scheme::KoalaBearPoseidon2HashScheme>(&d_pk);
+        (DeferredKey::Device(d_pk), vk, "gpu")
     }
 
     /// Prove one node per sub-proof, chaining the digest from zero.
@@ -228,72 +296,111 @@ impl DeferredMachine {
         sub_proofs: &[ProofWithVk],
     ) -> eyre::Result<(Vec<ProofWithVk>, [Kb; DIGEST_SIZE])> {
         if self.vk_verification && !self.skip_host_checks {
-            self.check_whitelisted(sub_proofs)?;
+            for (i, sub_proof) in sub_proofs.iter().enumerate() {
+                self.check_whitelisted(sub_proof)
+                    .map_err(|e| eyre::eyre!("sub-proof {i}: {e:#}"))?;
+            }
         }
-        let riscv_vk_digest = self.riscv_vm_vk.digest();
-        let end_pc = self.riscv_vm_vk.pc_start;
         let mut acc = [Kb::ZERO; DIGEST_SIZE];
         let mut nodes = Vec::with_capacity(sub_proofs.len());
         // Sub-proofs of the same shape share a proving key; transport each one to the device once
         // for the whole chain rather than once per node (combine does the same per layer).
-        let mut d_pks = HashMap::new();
-        for (proof, vk) in sub_proofs {
-            let layout = extract_recursion_vk_layout(vk, Some(proof));
-            let idx = self.keygen_for(&layout)?;
-            let (_, program, pk, node_vk) = &self.pks[idx];
-            let child: CombineChild = (vk.clone(), proof.clone(), layout);
-            // The nodes sit right before chunk 1, after the global LogUp's own nodes, so the
-            // chain value they pass through is the one chunk 1 starts at.
-            let (_, record) = setup_for_deferred_with_program(
-                &child,
-                Arc::clone(program),
-                acc,
-                self.global_chain,
-                riscv_vk_digest,
-                end_pc,
-                self.vk_map.as_deref(),
-            );
-            let ctx = build_proving_ctx(&record, &self.chips, "deferred");
-            let d_pk = d_pks
-                .entry(idx)
-                .or_insert_with(|| self.engine.device().transport_pk_to_device(pk));
-            let node = self
-                .engine
-                .prove(d_pk, ctx)
-                .map_err(|e| eyre::eyre!("deferred node prove failed: {e:?}"))?;
-            nodes.push((node, node_vk.clone()));
-            acc = chain_step(&acc, proof)?;
+        let mut host_keys = HostKeys::new();
+        for sub_proof in sub_proofs {
+            nodes.push(self.prove_checked(sub_proof, acc, &mut host_keys)?);
+            acc = chain_step(&acc, &sub_proof.0)?;
         }
         Ok((nodes, acc))
     }
 
-    /// What the circuit would reject anyway, said up front: under the whitelist each sub-proof
-    /// must be a complete root whose VK is a member, proved under this map's root.
-    fn check_whitelisted(&self, sub_proofs: &[ProofWithVk]) -> eyre::Result<()> {
+    /// Prove the node of one sub-proof, which takes the chain from `start` one step on. The nodes
+    /// of a chain do not depend on one another, so each can be proved on a machine of its own from
+    /// the value [`chain_starts`] gives it.
+    pub fn prove_node(
+        &mut self,
+        sub_proof: &ProofWithVk,
+        start: [Kb; DIGEST_SIZE],
+    ) -> eyre::Result<ProofWithVk> {
+        if self.vk_verification && !self.skip_host_checks {
+            self.check_whitelisted(sub_proof)?;
+        }
+        self.prove_checked(sub_proof, start, &mut HostKeys::new())
+    }
+
+    fn prove_checked(
+        &mut self,
+        (proof, vk): &ProofWithVk,
+        start: [Kb; DIGEST_SIZE],
+        host_keys: &mut HostKeys,
+    ) -> eyre::Result<ProofWithVk> {
+        let layout = extract_recursion_vk_layout(vk, Some(proof));
+        let idx = self.keygen_for(&layout)?;
+        let (_, program, key, node_vk) = &self.pks[idx];
+        let child: CombineChild = (vk.clone(), proof.clone(), layout);
+        // The nodes sit right before chunk 1, after the global LogUp's own nodes, so the
+        // chain value they pass through is the one chunk 1 starts at.
+        let (_, record) = setup_for_deferred_with_program(
+            &child,
+            Arc::clone(program),
+            start,
+            self.global_chain,
+            self.riscv_vm_vk.digest(),
+            self.riscv_vm_vk.pc_start,
+            self.vk_map.as_deref(),
+        );
+        let node = match key {
+            DeferredKey::Host(pk) => {
+                let ctx = build_proving_ctx(&record, &self.chips, "deferred");
+                let d_pk = host_keys
+                    .entry(idx)
+                    .or_insert_with(|| self.engine.device().transport_pk_to_device(pk));
+                self.engine
+                    .prove(d_pk, ctx)
+                    .map_err(|e| eyre::eyre!("deferred node prove failed: {e:?}"))?
+            }
+            #[cfg(feature = "cuda")]
+            DeferredKey::Device(d_pk) => {
+                let engine = self.device.as_ref().expect("a device key has its engine");
+                let ctx = gpu::build_ctx_gpu(
+                    &record,
+                    &self.chips,
+                    crate::mle::machine::riscv::bound_device(),
+                    "deferred",
+                );
+                if crate::mle::env_flag("MLE_RECURSION_TRACE_COMPARE") {
+                    gpu::assert_ctx_matches_cpu(&ctx, &record, &self.chips);
+                }
+                cuda_mle::set_prove_phase("deferred");
+                engine
+                    .prove(d_pk, ctx)
+                    .map_err(|e| eyre::eyre!("deferred node prove failed: {e:?}"))?
+            }
+        };
+        Ok((node, node_vk.clone()))
+    }
+
+    /// What the circuit would reject anyway, said up front: under the whitelist a sub-proof must be
+    /// a complete root whose VK is a member, proved under this map's root.
+    fn check_whitelisted(&self, (proof, vk): &ProofWithVk) -> eyre::Result<()> {
         let map = self
             .vk_map
             .as_ref()
             .ok_or_else(|| eyre::eyre!("whitelist mode without a vk map (call set_vk_map)"))?;
         let col = RECURSION_PUBLIC_VALUES_COL_MAP;
-        for (i, (proof, vk)) in sub_proofs.iter().enumerate() {
-            eyre::ensure!(
-                map.find(&vk_identity(vk)).is_some(),
-                "sub-proof {i}: its VK is not in the whitelist"
-            );
-            let pvs = recursion_public_values(&proof.public_values)?;
-            eyre::ensure!(
-                pvs[col.flag_complete] == Kb::ONE,
-                "sub-proof {i}: not a complete root"
-            );
-            eyre::ensure!(
-                col.vk_root
-                    .iter()
-                    .zip(map.root())
-                    .all(|(&idx, r)| pvs[idx] == r),
-                "sub-proof {i}: proved under another whitelist root — sub-proofs must be proved \
-                 against the same whitelist as the tree that consumes them"
-            );
-        }
+        eyre::ensure!(
+            map.find(&vk_identity(vk)).is_some(),
+            "its VK is not in the whitelist"
+        );
+        let pvs = recursion_public_values(&proof.public_values)?;
+        eyre::ensure!(pvs[col.flag_complete] == Kb::ONE, "not a complete root");
+        eyre::ensure!(
+            col.vk_root
+                .iter()
+                .zip(map.root())
+                .all(|(&idx, r)| pvs[idx] == r),
+            "proved under another whitelist root — sub-proofs must be proved against the same \
+             whitelist as the tree that consumes them"
+        );
         Ok(())
     }
 
@@ -335,6 +442,31 @@ pub fn chain_digest(sub_proofs: &[ProofWithVk]) -> eyre::Result<[Kb; DIGEST_SIZE
         .try_fold([Kb::ZERO; DIGEST_SIZE], |acc, (proof, _)| {
             chain_step(&acc, proof)
         })
+}
+
+/// The value each node of the chain over `sub_proofs` starts from, in their order: zero for the
+/// first ([`DeferredMachine::prove_node`]).
+pub fn chain_starts(sub_proofs: &[ProofWithVk]) -> eyre::Result<Vec<[Kb; DIGEST_SIZE]>> {
+    let mut at = [Kb::ZERO; DIGEST_SIZE];
+    sub_proofs
+        .iter()
+        .map(|(proof, _)| {
+            let next = chain_step(&at, proof)?;
+            Ok(std::mem::replace(&mut at, next))
+        })
+        .collect()
+}
+
+/// The two ends of the deferred chain that `node` publishes: a deferred node's, or those of a node
+/// over a run of them.
+pub fn chain_ends(node: &ProofWithVk) -> eyre::Result<[[Kb; DIGEST_SIZE]; 2]> {
+    let pvs = recursion_public_values(&node.0.public_values)?;
+    let col = RECURSION_PUBLIC_VALUES_COL_MAP;
+    Ok([
+        col.start_reconstruct_deferred_digest,
+        col.end_reconstruct_deferred_digest,
+    ]
+    .map(|at| at.map(|idx| pvs[idx])))
 }
 
 /// Host-side mirror of the in-circuit chain step. Same preimage and sponge as the guest's
