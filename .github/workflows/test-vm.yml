@@ -133,13 +133,15 @@ jobs:
           set -o pipefail
           cargo test --release -p pico-vm --lib -- emulator::riscv::emulator::tests:: | tee emulator-tests.log
           grep -qE "test result: ok\. [1-9][0-9]* passed" emulator-tests.log
-      - name: HALT, memory guards, misaligned accesses and code-range checks
+      - name: HALT, memory guards, misaligned accesses, code-range checks and a guest's commits
         run: |
           # Where an access may land, the misaligned-access chip, the finalize row's bounds and every
-          # precompile's code-range columns, and the history arena that holds the misaligned steps.
+          # precompile's code-range columns, and the history arena that holds the misaligned steps;
+          # and which commits of a guest's two digests a run can be proved with.
           # The greps fail a filter a rename left matching nothing.
           set -o pipefail
           filters=(emulator::riscv::emulator::guard:: emulator::riscv::history_arena::
+            emulator::riscv::commits::
             chips::chips::riscv_cpu::public_values::constraints::terminal_pc_requires_halt
             chips::chips::riscv_memory::unaligned:: chips::chips::riscv_memory::initialize_finalize::guard_tests
             chips::precompiles::code_range_tests)
