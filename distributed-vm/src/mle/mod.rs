@@ -3337,6 +3337,7 @@ fn vram_census(phase: CensusPhase, epoch: usize, block: u32, cards: usize) {
         // Everything the driver counts that neither pool backs: the plain `cudaMalloc` sites in
         // the `.cu` units, loaded JIT modules, the CUDA context itself.
         let out_of_pool = dev_used.saturating_sub(pools.reserved_total());
+        let pp = mm::paged_pool_census_for(k).unwrap_or_default();
         let resident = resident_snapshot();
         let resident = resident.as_deref();
         let (conv_n, conv_cap) = resident
@@ -3359,7 +3360,10 @@ fn vram_census(phase: CensusPhase, epoch: usize, block: u32, cards: usize) {
              air_entries={} jit_modules={modules} jit_kernels={kernels} \
              streams_created={} streams_recycled={} \
              pk_convert={conv_n}/{conv_cap} pk_combine={comb_n}/{comb_cap} \
-             comb_keygens={} comb_evictions={}",
+             comb_keygens={} comb_evictions={} \
+             paged_mib={:.2} paged_high_mib={:.2} paged_free_mib={:.2} paged_slow={} \
+             paged_grow={} paged_moved_frames={} paged_created_frames={} paged_waited_frames={} \
+             paged_retired={} paged_trims={}",
             live as f64 / MIB,
             peak as f64 / MIB,
             pools.used_total() as f64 / MIB,
@@ -3378,6 +3382,16 @@ fn vram_census(phase: CensusPhase, epoch: usize, block: u32, cards: usize) {
             pico_vm::cuda_adaptor::release_stats(k).0,
             comb.as_ref().map_or(0, |c| c.keygens),
             comb.as_ref().map_or(0, |c| c.evictions),
+            pp.mapped as f64 / MIB,
+            pp.mapped_high as f64 / MIB,
+            pp.free as f64 / MIB,
+            pp.stats.slow,
+            pp.stats.grew_in_place,
+            pp.stats.moved_frames,
+            pp.stats.created_frames,
+            pp.stats.waited_frames,
+            pp.stats.retired_mappings,
+            pp.stats.trims,
         );
         // Reset AFTER reading, and only at the block's start, so the `post` line's two high-water
         // figures belong to this block instead of to the whole process.

@@ -112,11 +112,15 @@ fn r0_budget_alpha() -> f64 {
 /// Bytes the current device's memory pool can hand out without growing: reserved minus used, read
 /// through `cudaMemPoolGetAttribute`. This sees through the pool's up-front reservation, which the
 /// driver's free count (`cudaMemGetInfo`) reports as occupied.
+///
+/// In paged pool mode the CUDA pool only holds requests below 8 MiB, so its
+/// headroom says nothing; the paged pool's mapped-but-unused bytes are added instead.
 fn pool_headroom_bytes() -> usize {
     let dev = crate::runtime::context::get_device().unwrap_or(0).max(0) as usize;
     let pools = crate::runtime::memory_manager::pool_bytes_for(dev);
     let p = pools.external.unwrap_or(pools.default_pool);
     p.reserved.saturating_sub(p.used) as usize
+        + crate::runtime::memory_manager::paged_pool_free_bytes()
 }
 
 /// The temporary budget the round-0 interpreter and the MLE-round batching work under.
@@ -259,7 +263,12 @@ mod buf_cache {
 
     fn enabled() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("GKR_BUF_CACHE").map_or(true, |v| v != "0"))
+        // Off in paged pool mode: regions held out of a pool that keeps only what is live are
+        // exactly the slack it removes.
+        *ON.get_or_init(|| {
+            std::env::var("GKR_BUF_CACHE").map_or(true, |v| v != "0")
+                && !crate::runtime::memory_manager::paged_pool_enabled()
+        })
     }
 
     /// Minimum free VRAM (bytes) required *after* keeping a region cached. On memory-tight

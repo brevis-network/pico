@@ -325,6 +325,24 @@ pub fn gpu_metrics_span<R, F: FnOnce() -> R>(
     Ok(res)
 }
 
+/// The driver's id for stream `s` (unique per stream, the per-thread default stream included).
+///
+/// # Safety
+/// `s` must be a live stream handle (or a special handle such as the per-thread default stream).
+pub unsafe fn stream_id_of(s: cudaStream_t) -> Result<CudaStreamId, CudaError> {
+    let mut id = 0;
+    check(cudaStreamGetId(s, &mut id))?;
+    Ok(id)
+}
+
+/// Make stream `s` wait for `event` before anything queued on it after this call.
+///
+/// # Safety
+/// `s` must be a live stream on the current device.
+pub unsafe fn stream_wait_event(s: cudaStream_t, event: &CudaEvent) -> Result<(), CudaError> {
+    check(cudaStreamWaitEvent(s, event.handle, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

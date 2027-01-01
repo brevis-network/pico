@@ -2,9 +2,10 @@
 //!
 //! # Design conclusion
 //!
-//! **The external-pool scheme is final. Keep it, keep the fallback, and do not resurrect a
-//! self-managed pool.** Rationale and the limits of the design are recorded below, because the
-//! choice constrains the runtime pool hookup.
+//! **A self-managed pool on CUDA's virtual memory management is the default** ("Paged pool mode"):
+//! ~5.5 GiB less VRAM per card at the same proving time. `MLE_PAGED_POOL=0`, or a card without
+//! VMM support, keeps the external-pool scheme. Its rationale and the limits of its design are
+//! recorded below, because the choice constrains the runtime pool hookup.
 //!
 //! ## The scheme
 //!
@@ -93,14 +94,25 @@
 //! block. pico's pool is therefore created with a far larger `maxSize`
 //! (`pico_vm::cuda_adaptor::resource_pool::mem_pool`).
 //!
+//! ## Paged pool mode (the default; `MLE_PAGED_POOL=0` turns it off)
+//!
+//! [`crate::runtime::paged_pool`] maps physical frames into a large reserved VA range itself, so
+//! a request that fits no free range is served by mapping wholly free frames side by side (zero
+//! copy) instead of growing the pool. Fragmentation is what sizes the CUDA pool: on the reth p99
+//! corpus a card's live high is ~20.5 GiB, its pool needs ~25.5–25.9 GiB, and production
+//! pre-reserves 26.9 GiB to keep growth off the prove path.
+//!
+//! In this mode:
+//! - pico's trace-gen pool allocations reach it through cudart's pool hooks
+//!   (`cudart::memory_pools::set_pool_hooks`, installed by `share_mle_gpu_pool`), so the card has
+//!   one pool; the pico pool's startup reserve and the GKR buffer cache are off in this mode;
+//! - driver calls cost per mapping, so frames are 32 MiB while allocations are rounded to 8 MiB,
+//!   and multi-GiB buffers grow in place in a dedicated VA area.
+//!
+//! Requests below 8 MiB stay in the CUDA pool.
+//!
 //! ## Rejected alternatives
 //!
-//! - **Self-managed VPMM pool** (CUDA VMM `cuMemCreate`/`cuMemMap` paging; the prototype's
-//!   `vm_pool.rs` + `vpmm_shim.cu`, ~940 lines + a 701-line test module). Deleted, not refactored:
-//!   it re-implemented what the driver's async pool already does, could not share a reservation
-//!   with pico (the whole point of the external pool), and its defragmentation showed up as
-//!   millisecond-scale stalls on the prove path. Nothing here needs the one thing VMM uniquely
-//!   buys — a stable virtual address across remapping.
 //! - **Pool-only, no fallback**: rejected, see "Keep the fallback".
 //! - **A scratch cache in FRONT of the pool, keyed on (thread, exact size)**: built and
 //!   **rejected** — it panics a four-card prove at every cap tried (512, 256, 64 MiB) where the
@@ -125,7 +137,7 @@
 //! deliberately; per-thread streams already give the isolation the prover needs.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     ptr::NonNull,
     sync::{Mutex, OnceLock},
@@ -133,11 +145,184 @@ use std::{
 };
 
 use bytesize::ByteSize;
+use tracing::info;
 
 use crate::runtime::{
     error::{check, MemoryError},
-    stream::{cudaStreamPerThread, cudaStream_t, device_synchronize},
+    paged_pool::{driver::On, DevicePool, PagedPoolStats, UNIT as PAGED_UNIT},
+    stream::{
+        cudaStreamPerThread, cudaStream_t, current_stream_id, device_synchronize, stream_id_of,
+    },
 };
+
+/// Paged pool mode, on unless `MLE_PAGED_POOL=0`, routes every `d_malloc` of at least 8 MiB, and
+/// every pico trace-gen pool allocation of that size (through cudart's pool hooks, installed by
+/// `share_mle_gpu_pool`), to a per-card [`DevicePool`]; smaller requests keep the CUDA pool. One
+/// pool for both is what lets the prover and trace-gen lend each other memory. The mode also turns
+/// off the pico pool's startup reserve (`MEM_POOL_RESERVE_SIZE`) and the GKR buffer cache, which
+/// would otherwise hold memory outside it. `MLE_PAGED_POOL_GIB` (default 18) sets how much it maps
+/// at startup, `MLE_PAGED_POOL_FRAME_MIB` (default 32) its frame size.
+pub fn paged_pool_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MLE_PAGED_POOL").map_or(true, |v| v != "0"))
+}
+
+/// The per-thread default stream, as the pool sees it.
+fn this_thread_stream() -> Result<On<cudaStream_t>, MemoryError> {
+    Ok(On {
+        id: current_stream_id()?,
+        raw: cudaStreamPerThread,
+    })
+}
+
+/// Create card `device_id`'s paged pool now (with its startup frames), instead of at the first
+/// allocation inside the first proof. No-op when the mode is off or the pool exists.
+pub fn paged_pool_warm_up(device_id: usize) {
+    if !paged_pool_enabled() || device_id >= MAX_CUDA_DEVICES {
+        return;
+    }
+    let prev = current_device_index();
+    if prev != device_id && crate::runtime::context::set_device(device_id as i32).is_err() {
+        return;
+    }
+    let t = Instant::now();
+    if let Ok(mut m) = manager_for(device_id).lock() {
+        let fresh = !m.paged_tried;
+        let mapped = m.paged_pool().map(|p| p.mapped_bytes()).unwrap_or(0);
+        if fresh {
+            info!(
+                target: "bench",
+                "paged pool: card {device_id} ready, {} mapped in {:.0} ms",
+                ByteSize(mapped as u64),
+                t.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
+    if prev != device_id {
+        let _ = crate::runtime::context::set_device(prev as i32);
+    }
+}
+
+/// One card's paged-pool figures for the census line.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PagedPoolCensus {
+    pub mapped: u64,
+    pub mapped_high: u64,
+    pub free: u64,
+    pub stats: PagedPoolStats,
+}
+
+/// `device_id`'s paged-pool figures; `None` when the mode is off or the card has no pool yet.
+pub fn paged_pool_census_for(device_id: usize) -> Option<PagedPoolCensus> {
+    let m = MEMORY_MANAGERS.get(device_id)?.get()?.lock().ok()?;
+    let p = m.paged.as_ref()?;
+    Some(PagedPoolCensus {
+        mapped: p.mapped_bytes() as u64,
+        mapped_high: p.high_bytes() as u64,
+        free: p.free_bytes() as u64,
+        stats: p.stats(),
+    })
+}
+
+/// Bytes the current card's paged pool holds mapped but unused; 0 when the mode is off. Read by
+/// the round-0 budget, which otherwise only sees the CUDA pool's headroom.
+pub fn paged_pool_free_bytes() -> usize {
+    if !paged_pool_enabled() {
+        return 0;
+    }
+    current_manager_opt()
+        .and_then(|m| {
+            m.lock()
+                .ok()
+                .and_then(|m| m.paged.as_ref().map(|p| p.free_bytes()))
+        })
+        .unwrap_or(0)
+}
+
+/// Serve a pico trace-gen pool allocation from the current card's paged pool. `Ok(None)` declines
+/// (mode off, below 8 MiB, or `pool` is not the pool registered for this card), and the caller
+/// takes its CUDA pool path. A null `pool` means the device default pool.
+///
+/// # Safety
+/// `stream` must be a live stream on the current device.
+pub unsafe fn paged_pool_alloc_on_stream(
+    len: usize,
+    pool: cudaMemPool_t,
+    stream: cudaStream_t,
+) -> Result<Option<*mut c_void>, MemoryError> {
+    let declined = Ok(None);
+    if !paged_pool_enabled() || len < PAGED_UNIT {
+        return declined;
+    }
+    let on = On {
+        id: unsafe { stream_id_of(stream) }?,
+        raw: stream,
+    };
+    let mut m = current_manager()
+        .lock()
+        .map_err(|_| MemoryError::LockError)?;
+    if !pool.is_null() && m.external_pool != Some(pool) {
+        return declined;
+    }
+    match m.paged_alloc_on(len, on) {
+        Err(e) if is_oom(&e) => {
+            let _ = device_synchronize();
+            m.trim_pool();
+            unsafe { cudaGetLastError() };
+            let r = m.paged_alloc_on(len, on);
+            tracing::warn!(
+                "paged pool: trace-gen allocation of {} failed; trimmed and retried: {}",
+                ByteSize(len as u64),
+                if r.is_ok() { "ok" } else { "still failing" }
+            );
+            r
+        }
+        r => r,
+    }
+}
+
+/// Free a pointer [`paged_pool_alloc_on_stream`] handed out; `Ok(false)` when it is not one (the
+/// caller frees it as before).
+///
+/// # Safety
+/// `dptr` must not be used after a `true` return; `stream` must be live.
+pub unsafe fn paged_pool_free_on_stream(
+    dptr: *mut c_void,
+    stream: cudaStream_t,
+) -> Result<bool, MemoryError> {
+    if !paged_pool_enabled() {
+        return Ok(false);
+    }
+    let Some(nn) = NonNull::new(dptr) else {
+        return Ok(false);
+    };
+    let cur = current_device_index();
+    for dev in std::iter::once(cur).chain((0..MAX_CUDA_DEVICES).filter(|&d| d != cur)) {
+        let Some(mx) = MEMORY_MANAGERS[dev].get() else {
+            continue;
+        };
+        let mut m = mx.lock().map_err(|_| MemoryError::LockError)?;
+        if !m.paged_ptrs.contains(&nn) {
+            continue;
+        }
+        if dev != cur {
+            crate::runtime::context::set_device(dev as i32).map_err(MemoryError::from)?;
+        }
+        let r = m.paged_free(
+            nn,
+            On {
+                id: unsafe { stream_id_of(stream) }?,
+                raw: stream,
+            },
+        );
+        if dev != cur {
+            let _ = crate::runtime::context::set_device(cur as i32);
+        }
+        r?;
+        return Ok(true);
+    }
+    Ok(false)
+}
 
 /// Opaque CUDA runtime memory-pool handle (`cudaMemPool_t`).
 #[allow(non_camel_case_types)]
@@ -299,10 +484,14 @@ pub struct PoolBytes {
 /// `external` is `None` when none is registered — and also when the registered pool IS the default
 /// pool, which tests do deliberately, because a caller summing the two would otherwise count that
 /// card's backing memory twice and conclude the device holds nothing outside its pools.
+///
+/// `paged` is the card's paged pool, which serves every request of 8 MiB and
+/// up in that mode: its frames as reserved, its allocations as used. `None` when the mode is off.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DevicePoolBytes {
     pub external: Option<PoolBytes>,
     pub default_pool: PoolBytes,
+    pub paged: Option<PoolBytes>,
 }
 
 impl DevicePoolBytes {
@@ -310,23 +499,31 @@ impl DevicePoolBytes {
     /// what is left is everything allocated *outside* them: the plain `cudaMalloc` sites listed in
     /// the module header, loaded JIT modules, the CUDA context itself.
     pub fn reserved_total(&self) -> u64 {
-        self.default_pool.reserved + self.external.map_or(0, |p| p.reserved)
+        self.sum(|p| p.reserved)
     }
 
-    /// Bytes the application currently holds from the two pools.
+    /// Bytes the application currently holds from the pools.
     pub fn used_total(&self) -> u64 {
-        self.default_pool.used + self.external.map_or(0, |p| p.used)
+        self.sum(|p| p.used)
     }
 
-    /// The two marks summed. An upper bound on the joint peak rather than the peak itself — the
+    /// The marks summed. An upper bound on the joint peak rather than the peak itself — the
     /// pools need not reach their marks at the same instant — but a consistent one across blocks.
     pub fn used_high_total(&self) -> u64 {
-        self.default_pool.used_high + self.external.map_or(0, |p| p.used_high)
+        self.sum(|p| p.used_high)
     }
 
     /// As [`Self::used_high_total`], for backing memory.
     pub fn reserved_high_total(&self) -> u64 {
-        self.default_pool.reserved_high + self.external.map_or(0, |p| p.reserved_high)
+        self.sum(|p| p.reserved_high)
+    }
+
+    fn sum(&self, field: impl Fn(&PoolBytes) -> u64) -> u64 {
+        [Some(self.default_pool), self.external, self.paged]
+            .iter()
+            .flatten()
+            .map(field)
+            .sum()
     }
 }
 
@@ -369,20 +566,38 @@ pub fn pool_bytes_for(device_id: usize) -> DevicePoolBytes {
             Some(p)
         }
     };
-    let external_handle = MEMORY_MANAGERS[device_id]
+    let (external_handle, paged) = MEMORY_MANAGERS[device_id]
         .get()
         .and_then(|m| m.lock().ok())
-        .and_then(|m| m.external_pool)
-        .filter(|ext| Some(*ext) != default_handle);
+        .map_or((None, None), |m| {
+            let paged = m.paged.as_ref().map(|p| PoolBytes {
+                reserved: p.mapped_bytes() as u64,
+                reserved_high: p.high_bytes() as u64,
+                used: p.live_bytes() as u64,
+                used_high: p.high_live_bytes() as u64,
+            });
+            (m.external_pool, paged)
+        });
+    let external_handle = external_handle.filter(|ext| Some(*ext) != default_handle);
     DevicePoolBytes {
         external: external_handle.map(pool_bytes),
         default_pool: default_handle.map(pool_bytes).unwrap_or_default(),
+        paged,
     }
 }
 
 /// Reset both pools' high-water marks on `device_id`, so the next window's peak is that window's
 /// own rather than the process's. Silent on failure for the same reason [`pool_bytes`] is.
 pub fn reset_pool_high_water(device_id: usize) {
+    if let Some(mut m) = MEMORY_MANAGERS
+        .get(device_id)
+        .and_then(|cell| cell.get())
+        .and_then(|mx| mx.lock().ok())
+    {
+        if let Some(p) = m.paged.as_mut() {
+            p.reset_high();
+        }
+    }
     let mut pools: Vec<cudaMemPool_t> = Vec::with_capacity(2);
     let mut p: cudaMemPool_t = std::ptr::null_mut();
     // SAFETY: `&mut p` is a live out-param, checked for null before use.
@@ -447,7 +662,7 @@ pub extern "C" fn mle_oom_trim_pools(device: i32, bytes: usize) {
         return;
     }
     let _ = device_synchronize();
-    if let Ok(m) = manager_for(device_id).lock() {
+    if let Ok(mut m) = manager_for(device_id).lock() {
         m.trim_pool();
     }
     let (free, _) = device_mem_info();
@@ -565,6 +780,12 @@ pub struct MemoryManager {
     allocated_ptrs: HashMap<NonNull<c_void>, usize>,
     current_size: usize,
     max_used_size: usize,
+    /// The card's paged pool, made by [`paged_pool_warm_up`] or else at the
+    /// first allocation (the thread is bound to this card then, which `DevicePool::new` needs).
+    paged: Option<DevicePool>,
+    paged_tried: bool,
+    /// The subset of `allocated_ptrs` that lives in `paged`.
+    paged_ptrs: HashSet<NonNull<c_void>>,
 }
 
 /// # Safety
@@ -580,7 +801,63 @@ impl MemoryManager {
             allocated_ptrs: HashMap::new(),
             current_size: 0,
             max_used_size: 0,
+            paged: None,
+            paged_tried: false,
+            paged_ptrs: HashSet::new(),
         }
+    }
+
+    fn paged_pool(&mut self) -> Option<&mut DevicePool> {
+        if !self.paged_tried {
+            self.paged_tried = true;
+            if paged_pool_enabled() {
+                let dev = current_device_index() as i32;
+                match this_thread_stream()
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|on| DevicePool::new(dev, on))
+                {
+                    Ok(p) => {
+                        info!(
+                            "paged pool: card {dev} frame {}",
+                            ByteSize(p.frame() as u64)
+                        );
+                        self.paged = Some(p);
+                    }
+                    Err(e) => tracing::warn!(
+                        "paged pool unavailable on card {dev}, using the CUDA pool: {e}"
+                    ),
+                }
+            }
+        }
+        self.paged.as_mut()
+    }
+
+    fn paged_alloc_on(
+        &mut self,
+        len: usize,
+        on: On<cudaStream_t>,
+    ) -> Result<Option<*mut c_void>, MemoryError> {
+        let pool = match self.paged_pool() {
+            Some(p) => p,
+            None => return Ok(None),
+        };
+        let rounded = pool.rounded(len);
+        let ptr = pool.alloc(len, on)?;
+        self.paged_ptrs
+            .insert(NonNull::new(ptr).expect("BUG: paged pool returned null"));
+        self.record_allocation(ptr, rounded);
+        Ok(Some(ptr))
+    }
+
+    fn paged_free(&mut self, nn: NonNull<c_void>, on: On<cudaStream_t>) -> Result<(), MemoryError> {
+        self.paged_ptrs.remove(&nn);
+        let rounded = self.allocated_ptrs.remove(&nn).unwrap_or(0);
+        self.current_size -= rounded;
+        self.paged
+            .as_mut()
+            .expect("BUG: paged pointer without a paged pool")
+            .free(nn.as_ptr(), on)?;
+        Ok(())
     }
 
     fn raw_alloc(&self, ptr: &mut *mut c_void, size: usize) -> i32 {
@@ -598,7 +875,14 @@ impl MemoryManager {
     /// external one would miss the C-side `cudaMallocAsync` scratch buffers (see the module
     /// header's "`d_malloc` is NOT the crate's only allocation site"), which always land in the
     /// default pool — i.e. the OOM self-heal would reclaim least in the production configuration.
-    fn trim_pool(&self) {
+    fn trim_pool(&mut self) {
+        if let Some(p) = self.paged.as_mut() {
+            // Free ranges may still be read by work queued on another stream; the sync completes
+            // their events so the trim can return them. If it fails (another thread capturing a
+            // graph refuses it), the trim keeps every frame whose free has not completed.
+            let _ = device_synchronize();
+            p.trim();
+        }
         let default_pool = {
             let mut p: cudaMemPool_t = std::ptr::null_mut();
             let dev = crate::runtime::context::get_device().unwrap_or(0);
@@ -660,6 +944,11 @@ impl MemoryManager {
     /// clean: in release `CHECK_KERNEL()` is `cudaGetLastError()`, and a stale OOM there would
     /// fail the caller's next kernel check after a later attempt had succeeded.
     fn d_malloc_once(&mut self, size: usize) -> Result<*mut c_void, MemoryError> {
+        if size >= PAGED_UNIT && paged_pool_enabled() {
+            if let Some(p) = self.paged_alloc_on(size, this_thread_stream()?)? {
+                return Ok(p);
+            }
+        }
         let mut ptr: *mut c_void = std::ptr::null_mut();
         let result = self.raw_alloc(&mut ptr, size);
         if result != 0 {
@@ -686,6 +975,9 @@ impl MemoryManager {
     /// once this returns.
     unsafe fn d_free(&mut self, ptr: *mut c_void) -> Result<(), MemoryError> {
         let nn = NonNull::new(ptr).ok_or(MemoryError::NullPointer)?;
+        if self.paged_ptrs.contains(&nn) {
+            return self.paged_free(nn, this_thread_stream()?);
+        }
 
         // `cudaFreeAsync` handles both default-pool and `cudaMallocFromPoolAsync` allocations
         // (pool allocations are returned to their pool).

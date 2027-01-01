@@ -98,11 +98,20 @@ pub fn create_ctx(device_id: usize) {
 
         {
             let temp_stream = CudaStream::create().unwrap();
-            let reserve_size = env::var("MEM_POOL_RESERVE_SIZE")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(DEFAULT_MEM_POOL_RESERVE_SIZE);
-            if let Ok(reserve_alloc) = DevicePoolAllocation::<u8>::alloc_from_pool_async(
+            // In paged pool mode every allocation of 8 MiB or more is served
+            // from the MLE prover's own pool, so this one keeps only small ones: a reserve here
+            // would hold memory that pool cannot use (and leave no room for its startup frames).
+            let reserve_size = if cuda_mle::runtime::memory_manager::paged_pool_enabled() {
+                0
+            } else {
+                env::var("MEM_POOL_RESERVE_SIZE")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(DEFAULT_MEM_POOL_RESERVE_SIZE)
+            };
+            if reserve_size == 0 {
+                // nothing to reserve
+            } else if let Ok(reserve_alloc) = DevicePoolAllocation::<u8>::alloc_from_pool_async(
                 reserve_size,
                 &mem_pool,
                 &temp_stream,
