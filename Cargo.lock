@@ -1328,7 +1328,7 @@ dependencies = [
 [[package]]
 name = "cudart"
 version = "0.1.0"
-source = "git+https://github.com/brevis-network/era-cuda.git?rev=4277a3558fce68b5ae48bc80055046bb1d0d6ed4#4277a3558fce68b5ae48bc80055046bb1d0d6ed4"
+source = "git+https://github.com/brevis-network/era-cuda.git?rev=6cbe4f8558a9a3d4c69e9789515861c620d22ea0#6cbe4f8558a9a3d4c69e9789515861c620d22ea0"
 dependencies = [
  "bitflags",
  "cudart-sys",
@@ -1339,7 +1339,7 @@ dependencies = [
 [[package]]
 name = "cudart-sys"
 version = "0.1.0"
-source = "git+https://github.com/brevis-network/era-cuda.git?rev=4277a3558fce68b5ae48bc80055046bb1d0d6ed4#4277a3558fce68b5ae48bc80055046bb1d0d6ed4"
+source = "git+https://github.com/brevis-network/era-cuda.git?rev=6cbe4f8558a9a3d4c69e9789515861c620d22ea0#6cbe4f8558a9a3d4c69e9789515861c620d22ea0"
 dependencies = [
  "bindgen",
  "serde_json",

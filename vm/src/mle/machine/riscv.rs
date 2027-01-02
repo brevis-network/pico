@@ -201,6 +201,50 @@ pub fn init_mle_gpu_pool(device_id: usize) {
     share_mle_gpu_pool(device_id);
 }
 
+/// cudart pool-allocation hook into cuda-mle's paged pool (see
+/// `share_mle_gpu_pool`).
+#[cfg(feature = "cuda")]
+unsafe fn paged_tracegen_alloc(
+    out: *mut *mut std::ffi::c_void,
+    want: usize,
+    pool: cudart_sys::cudaMemPool_t,
+    stream: cudart_sys::cudaStream_t,
+) -> Option<cudart_sys::CudaError> {
+    match cuda_mle::runtime::memory_manager::paged_pool_alloc_on_stream(
+        want,
+        pool as *mut std::ffi::c_void,
+        stream as *mut std::ffi::c_void,
+    ) {
+        Ok(Some(p)) => {
+            *out = p;
+            Some(cudart_sys::CudaError::Success)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::error!("paged pool: trace-gen allocation of {want} bytes failed: {e:?}");
+            Some(cudart_sys::CudaError::ErrorMemoryAllocation)
+        }
+    }
+}
+
+/// The free side of [`paged_tracegen_alloc`]: whether the paged pool owned (and freed) `ptr`.
+#[cfg(feature = "cuda")]
+unsafe fn paged_tracegen_free(
+    ptr: *mut std::ffi::c_void,
+    stream: cudart_sys::cudaStream_t,
+) -> bool {
+    match cuda_mle::runtime::memory_manager::paged_pool_free_on_stream(
+        ptr,
+        stream as *mut std::ffi::c_void,
+    ) {
+        Ok(owned) => owned,
+        Err(e) => {
+            tracing::error!("paged pool: trace-gen free of {ptr:p} failed: {e:?}");
+            true
+        }
+    }
+}
+
 /// [`init_mle_gpu_pool`] without the bound, for a process that replays no RISC-V program.
 #[cfg(feature = "cuda")]
 pub(crate) fn share_mle_gpu_pool(device_id: usize) {
@@ -224,6 +268,15 @@ pub(crate) fn share_mle_gpu_pool(device_id: usize) {
     // the driver* — a cached "we called the setter" bool cannot tell a retaining pool from a
     // failed set, and this line is the only evidence a run carries of which state it proved in.
     cuda_mle::runtime::memory_manager::ensure_default_pool_retains(device_id);
+    // Paged pool mode: pico's trace-gen pool allocations go through cuda-mle's paged pool too, so
+    // the card has one pool for both instead of two that cannot lend to each other; and the
+    // card's pool (with its startup frames) is built now rather than inside the first proof.
+    if cuda_mle::runtime::memory_manager::paged_pool_enabled() {
+        if cudart::memory_pools::set_pool_hooks(paged_tracegen_alloc, paged_tracegen_free) {
+            tracing::info!(target: "bench", "MLE pool: the paged pool serves trace-gen pool allocations too");
+        }
+        cuda_mle::runtime::memory_manager::paged_pool_warm_up(device_id);
+    }
     let threshold =
         match cuda_mle::runtime::memory_manager::default_pool_release_threshold(device_id) {
             Ok(t) if t == u64::MAX => "max (retaining)".to_owned(),

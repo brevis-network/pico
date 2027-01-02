@@ -57,6 +57,7 @@ fn main() {
         .watch("cuda")
         .file("cuda/src/device_info.cu")
         .file("cuda/src/nvtx.cu")
+        .file("cuda/src/paged_pool_driver.cu")
         .file(format!("{prover}/sponge.cu"))
         .file(format!("{prover}/merkle_tree.cu"))
         .build();

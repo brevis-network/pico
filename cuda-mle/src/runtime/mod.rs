@@ -7,4 +7,5 @@ pub mod copy;
 pub mod d_buffer;
 pub mod error;
 pub mod memory_manager;
+pub mod paged_pool;
 pub mod stream;
